@@ -1,0 +1,69 @@
+name: CI
+
+# 三個人分頭開發，這個 workflow 是自動的整合檢查：
+# 任何 PR 或推送進 main 的改動，都必須讓官方正例通過、官方反例被擋。
+# 這是全隊共同的驗收標準——過不了就不要合併。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安裝相依套件
+        run: pip install jsonschema pytest pyyaml
+
+      - name: 黃金案例測試
+        run: python -m pytest tests/ -q
+
+      - name: 官方正例必須通過
+        run: |
+          python tools/validate_dplan.py \
+            tests/golden/D-Plan_TEAM_042_2026-10-27.json \
+            --state tests/golden/state_TEAM_042.json
+
+      - name: 官方反例必須被擋
+        run: |
+          if python tools/validate_dplan.py \
+               tests/golden/D-Plan_TEAM_043_2026-10-27.json \
+               --state tests/golden/state_TEAM_043.json; then
+            echo "::error::反例竟然通過驗證，validator 失效了"
+            exit 1
+          fi
+
+      - name: 規則檔可解析
+        run: |
+          python - <<'PY'
+          import yaml, pathlib, sys
+          for p in sorted(pathlib.Path("rules").glob("*.yaml")):
+              yaml.safe_load(p.read_text(encoding="utf-8"))
+              print("ok", p)
+          for p in sorted(pathlib.Path("config").glob("*.yaml")):
+              yaml.safe_load(p.read_text(encoding="utf-8"))
+              print("ok", p)
+          for p in sorted(pathlib.Path("workflow").glob("*.yaml")):
+              yaml.safe_load(p.read_text(encoding="utf-8"))
+              print("ok", p)
+          PY
+
+      - name: 契約檔可匯入
+        run: python -c "import core.contracts; print('contracts ok')"
+
+      - name: 金鑰外洩檢查
+        run: |
+          if git grep -nIE '(gho_|ghp_|sk-ant-|AKIA)[A-Za-z0-9_-]{10,}' -- .; then
+            echo "::error::疑似金鑰進了版控"
+            exit 1
+          fi
+          echo "未發現金鑰"
