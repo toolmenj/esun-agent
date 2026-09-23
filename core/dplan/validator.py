@@ -110,16 +110,59 @@ def check_reference_chain(plan):
 
 
 def check_funding_for(plan):
-    """funding_for 必須指向同一天的 BUY/ADD 決策。"""
+    """C14 資金調度宣告。
+
+    schema 對 funding_for 的要求有三項：
+      ① 標記方自己必須是賣出（action=TRIM/SELL_ALL）
+      ② 指向的必須是同日的 BUY/ADD 決策
+      ③ 缺口必須真的存在——拿掉調度賣出重算，現金比要跌破
+         market_view.target_cash_pct_range 下限，否則「錢夠卻宣稱調度」即拒件
+
+    ③ 需要前收與淨值才能重算，見 check_funding_gap()。
+    """
     out = []
     action = {d["decision_id"]: d.get("action") for d in plan.get("decisions", [])}
     for d in plan.get("decisions", []):
-        for target in d.get("funding_for") or []:
+        if not d.get("funding_for"):
+            continue
+        if d.get("action") not in ("TRIM", "SELL_ALL"):
+            out.append(Finding("C14", REJECT,
+                               "{} 標記了 funding_for，但其 action={}（須為 TRIM/SELL_ALL）"
+                               .format(d["decision_id"], d.get("action"))))
+        for target in d["funding_for"]:
             if action.get(target) not in ("BUY", "ADD"):
-                out.append(Finding("C-FUND", REJECT,
+                out.append(Finding("C14", REJECT,
                                    "{}.funding_for 指向 {}，但其 action={}（須為 BUY/ADD）"
                                    .format(d["decision_id"], target, action.get(target))))
     return out
+
+
+def check_funding_gap(plan, prev_close, prev_nav, cash):
+    """C14③ 缺口存在性：不執行調度賣出時，現金比須跌破宣告下限。"""
+    flagged = [d for d in plan.get("decisions", []) if d.get("funding_for")]
+    if not flagged:
+        return []
+    if not (prev_close and prev_nav and cash is not None):
+        return [Finding("C14", SKIP, "未提供前收/淨值/現金，資金缺口存在性未驗證")]
+
+    by_decision = {o.get("decision_ref"): o for o in plan.get("orders", [])}
+    orders = plan.get("orders", [])
+    buy = sum(o["shares"] * prev_close.get(o["ticker"], 0) for o in orders if o["side"] == "BUY")
+    sell = sum(o["shares"] * prev_close.get(o["ticker"], 0) for o in orders if o["side"] == "SELL")
+
+    withheld = 0
+    for d in flagged:
+        o = by_decision.get(d["decision_id"])
+        if o and o["side"] == "SELL":
+            withheld += o["shares"] * prev_close.get(o["ticker"], 0)
+
+    lo = plan["market_view"]["posture"]["target_cash_pct_range"][0]
+    without = (cash - buy + (sell - withheld)) / prev_nav
+    if without >= lo:
+        return [Finding("C14", REJECT,
+                        "宣稱資金調度，但不執行該筆賣出時現金比仍有 {:.2%}（≥ 宣告下限 {:.0%}），"
+                        "缺口不存在".format(without, lo))]
+    return []
 
 
 def check_coverage(plan, prev_holdings):
@@ -210,6 +253,7 @@ def validate(plan, schema_path, path=None, holdings=None, prev_holdings=None,
     findings += check_id_sequence(plan)
     findings += check_reference_chain(plan)
     findings += check_funding_for(plan)
+    findings += check_funding_gap(plan, prev_close, prev_nav, cash)
     findings += check_coverage(plan, prev_holdings)
     findings += check_orders(plan, holdings, prev_nav, prev_close)
     findings += check_posture(plan, prev_close, prev_nav, cash)
