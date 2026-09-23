@@ -1,0 +1,50 @@
+#!/bin/sh
+# 擋掉對受保護分支的非快進推送（force push / 改寫歷史）。
+#
+# 為什麼需要這個：每份提交出去的 D-Plan 帶著當天的 commit hash，
+# 12/2 資格審查要拿那個 hash 對回 git log。歷史一旦被改寫，對帳就斷了。
+#
+# GitHub 免費方案的 private repo 不一定能開 branch protection，
+# 這個 hook 是不分方案都有效的替代品。
+#
+# 啟用（每位隊友在 clone 後跑一次）：
+#     git config core.hooksPath .githooks
+#
+# 真的需要繞過時（開賽前才可以）：
+#     git push --no-verify
+
+PROTECTED="main master"
+ZERO=$(git hash-object --stdin </dev/null | tr '[0-9a-f]' '0')
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+    branch=${remote_ref##refs/heads/}
+
+    case " $PROTECTED " in
+        *" $branch "*) ;;
+        *) continue ;;
+    esac
+
+    # 刪除分支
+    if [ "$local_sha" = "$ZERO" ]; then
+        echo "✗ 拒絕刪除受保護分支 $branch" >&2
+        exit 1
+    fi
+
+    # 新分支，無歷史可改寫
+    [ "$remote_sha" = "$ZERO" ] && continue
+
+    # 遠端的 commit 必須是本地的祖先，否則就是改寫歷史
+    if ! git merge-base --is-ancestor "$remote_sha" "$local_sha"; then
+        echo "" >&2
+        echo "✗ 拒絕對 $branch 的非快進推送（force push / rebase / amend）" >&2
+        echo "" >&2
+        echo "  遠端 $remote_sha 不是本地 $local_sha 的祖先。" >&2
+        echo "  已提交的 D-Plan 引用著這些 commit hash，改寫歷史會讓 12/2 的資格審查對不上帳。" >&2
+        echo "" >&2
+        echo "  想撤銷改動請用 git revert（新增一個反向 commit），不要改寫歷史。" >&2
+        echo "" >&2
+        exit 1
+    fi
+done
+
+exit 0
