@@ -1,0 +1,11 @@
+# 模型與提示詞版本 — 開賽前凍結。改這裡就是改版，要換 code_version。
+llm:
+  provider: anthropic               # agent_metadata.model_provider 允許值之一
+  model: claude-opus-5
+  temperature: 0                    # 確定性重放的前提
+  record_raw_io: true               # 原始輸入輸出落盤，重放時走錄製回應
+quant:
+  m1_vol:      {enabled: true,  method: "HAR-RV + LightGBM residual", target_hit_rate: 0.65}
+  m2_rank:     {enabled: false, method: "Ridge / LightGBM"}
+  m3_overnight:{enabled: false, method: "close/vwap spread"}
+  m4_regime:   {enabled: false, method: "market regime classifier"}

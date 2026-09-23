@@ -1,0 +1,20 @@
+# 降級路徑 — 每一條都必須自動化，人只能修程式不能改倉位
+degradations:
+  - when: 新聞來源抓取失敗
+    then: 略過 media observations，改用純行情證據鏈（sources 仍 ≥1）
+  - when: LLM 呼叫失敗或逾時
+    then: 退回 fallback_rules_only 版本；no_trade 理由改用樣板字串
+  - when: 持股 API 無回應
+    then: 停止產出委託，改出全 no_trade_decisions 的零交易 D-Plan（仍算成功繳交）
+  - when: validator 未過
+    then: 自動修正可修項目後重跑；仍不過則提交前一段成功版本
+  - when: 提交失敗
+    then: 指數退避重試至 08:45，仍失敗則推播人工告警（人僅得重送同一份檔案）
+human_allowed_actions:
+  - 修復程式錯誤並讓系統自行重跑
+  - 重新送出「系統已產出」的檔案
+  - 停止提交（接受該日未繳交，注意 22/24 下限）
+human_forbidden_actions:
+  - 手動編輯 D-Plan 任何欄位
+  - 在多個版本之間挑選要送哪一份
+  - 依當日盤勢調整參數

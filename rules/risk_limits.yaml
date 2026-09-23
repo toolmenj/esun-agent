@@ -1,0 +1,36 @@
+# 策略層參數 — 這些是「我方 mandate」，不是官方規則
+# 注意：撰寫指南⑦明訂「影響決策行為的參數和提示詞模板都算程式碼的一部分」
+#       改這個檔案 = 改版 = 必須換新的 code_version
+# 初賽開跑前（2026-10-25）凍結，之後任何變動都要有 commit 與理由
+
+mandate:
+  objective: maximize_terminal_nav          # 初賽純看 11/27 最終 NAV
+  rationale: >
+    晉級採各組前 6 名截斷（凸報酬函數），期望報酬不是目標、晉級機率才是。
+    同分時以 MDD 較低者勝出（辦法第六節），但同分機率極低，不構成風險調整誘因。
+  target_portfolio_daily_vol: [0.030, 0.035]
+
+structure:
+  core:
+    count: [8, 10]
+    weight_each: [0.080, 0.093]
+  satellite:
+    count: [12, 14]
+    weight_each: [0.008, 0.015]
+  # 初始本金 10 億（辦法四），0.8% = 800 萬，整股捨去誤差可忽略
+
+rebalance:
+  # 三層觸發，優先序由上而下
+  tier1_forced_trim:
+    trigger_weight: 0.095                   # 逼近 10% 上限前主動退場
+    note: 價格波動導致超限有 5 日寬限，但加碼導致超限當日即警告
+  tier2_vol_maintenance:
+    trigger: 個股 20 日波動度掉出母體 top 30
+    frequency: weekly
+  tier3_alpha_rotation:
+    trigger_zscore_gap: 2.0
+    disabled_when_days_remaining: 4         # 剩 ≤4 日關閉換股，避免收尾期承擔成交成本
+
+no_trade_band: 0.015                        # 權重偏離 < 1.5% 不動作
+turnover_budget_total: 1.50                 # 全程 150% NAV
+roundtrip_cost: 0.00585                     # 0.1425%*2 + 0.3%

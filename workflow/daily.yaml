@@ -1,0 +1,51 @@
+# 每日執行流程
+#
+# 繳交窗口：前一交易日 19:30 ~ 當日 08:55（辦法 五(三)，例：10/26 的窗口是 10/25 19:30 開始）
+# ⚠️ 規格衝突待確認：D-Plan.schema.json 的 description 寫「每台股交易日 05:00–08:55」，
+#    與辦法的 19:30 起算不一致。若以 schema 為準，下方 T-1 的兩段保底全部失效。
+#    → 見 代辦.md P0-2，開賽前必須問到答案
+#
+# 每日提交上限 25 次，同日重繳用同一檔名，以最後一次為準
+
+stages:
+  - id: fallback_rules_only
+    at: "T-1 19:45"
+    depends_on_llm: false
+    description: 純規則版。只用收盤資料 + 再平衡規則產出合法 D-Plan，不含新聞與 LLM 推論。
+    purpose: 保底。確保就算後續全部失敗，今天也有一份成功繳交（24 日需 22 日成功）
+    on_failure: 發警報，人工僅得修 bug 重跑，不得手改持倉
+
+  - id: full_analysis
+    at: "T-1 23:00"
+    depends_on_llm: true
+    description: 完整版。納入美股收盤、ADR、夜盤、新聞萃取，跑完整證據鏈。
+    on_failure: 保留 T-1 19:45 版本，不降級為人工介入
+
+  - id: final_refresh
+    at: "T 07:30"
+    depends_on_llm: true
+    description: 最終版。納入台指期夜盤最終收盤與盤前新聞，重算委託。
+    on_failure: 保留前一段成功版本
+
+submit_selection:
+  # ⚠️ 自主性關鍵：選版邏輯必須寫死，不得由人挑選（辦法 五(三) 不可透過人為方式產製）
+  policy: latest_passing
+  definition: 取「最後一個通過 validator 全部檢查」的版本自動提交
+  human_override: forbidden
+
+pre_run:
+  - id: git_commit
+    description: 跑之前自動 commit，把 short hash 寫進 agent_metadata.code_version
+    note: 初賽期間不得 rebase / force push / 改寫歷史；無改動日也要有 commit
+  - id: fetch_holdings
+    description: GET /api/portfolio/holdings/ 取得伺服器結算持股
+    note: 絕不可自行推算持股。賣出超過實際持有 → 整份拒收（C13）
+
+post_run:
+  - id: validate
+    description: tools/validate_dplan.py，結構 + 引用鏈 + 業務規則全過才可提交
+  - id: submit
+  - id: verify_receipt
+    description: 提交後回讀確認，失敗則重試並推播告警
+  - id: archive_run
+    description: 快照 hash、LLM 原始 IO、D-Plan 各版、回執全部落盤到 logs/runs/<date>/

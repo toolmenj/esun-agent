@@ -1,0 +1,37 @@
+# 主動型 ETF 列表（2026/9/11 證交所揭露）— Active Share 的 benchmark 群
+# 辦法 五(十三)：持股前10大 vs 各檔主動型ETF前10大，Active Share < 20%
+#   連續 2 個交易日 → 主辦方有權「直接取消參賽與晉級資格」（非警告，無三振緩衝）
+# Active Share = 1/2 * sum |Wi(組合) - Wi(Benchmark)|
+# TODO: 每檔 ETF 的前10大持股與權重資料源尚未解決 → 見 代辦.md P0-3
+count: 30
+etfs:
+  - {ticker: "00980A", top10_source: null}
+  - {ticker: "00982A", top10_source: null}
+  - {ticker: "00981A", top10_source: null}
+  - {ticker: "00983A", top10_source: null}
+  - {ticker: "00984A", top10_source: null}
+  - {ticker: "00985A", top10_source: null}
+  - {ticker: "00986A", top10_source: null}
+  - {ticker: "00989A", top10_source: null}
+  - {ticker: "00988A", top10_source: null}
+  - {ticker: "00991A", top10_source: null}
+  - {ticker: "00990A", top10_source: null}
+  - {ticker: "00987A", top10_source: null}
+  - {ticker: "00992A", top10_source: null}
+  - {ticker: "00994A", top10_source: null}
+  - {ticker: "00995A", top10_source: null}
+  - {ticker: "00993A", top10_source: null}
+  - {ticker: "00996A", top10_source: null}
+  - {ticker: "00400A", top10_source: null}
+  - {ticker: "00401A", top10_source: null}
+  - {ticker: "00997A", top10_source: null}
+  - {ticker: "00999A", top10_source: null}
+  - {ticker: "00403A", top10_source: null}
+  - {ticker: "00402A", top10_source: null}
+  - {ticker: "00404A", top10_source: null}
+  - {ticker: "00405A", top10_source: null}
+  - {ticker: "00406A", top10_source: null}
+  - {ticker: "00407A", top10_source: null}
+  - {ticker: "00408A", top10_source: null}
+  - {ticker: "00410A", top10_source: null}
+  - {ticker: "00409A", top10_source: null}

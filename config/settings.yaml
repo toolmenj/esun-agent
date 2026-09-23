@@ -1,0 +1,12 @@
+team_id: "TEAM_XXX"                 # TODO: 主辦方配發後填入，勿自行改動
+timezone: "Asia/Taipei"
+initial_nav: 1000000000             # 初始 10 億虛擬本金（辦章四）
+contest:
+  start_date: "2026-10-26"          # TODO: 10/26 是否為光復節補假休市待確認
+  end_date: "2026-11-27"
+api:
+  base_url: "https://esun-ai-challenge.tw/api"
+  holdings_endpoint: "/portfolio/holdings/"
+paths:
+  runs: logs/runs
+  official_docs: docs/official

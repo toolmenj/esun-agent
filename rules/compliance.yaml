@@ -1,0 +1,63 @@
+# 硬約束 — 全部出自競賽辦法第五節，違反即記警告或取消資格
+# 來源：docs/official/att_1.pdf（競賽辦法）五(七)~(十四)
+# 這個檔案是 core/dplan/validator.py 的唯一真相來源，不要在程式碼裡寫死數字
+
+universe_file: rules/universe.yaml          # 僅限 150 檔內（五(七)）
+
+holdings:
+  min_count: 20                             # 五(八) 每日需介於 20-30 檔
+  max_count: 30
+  judged_at: settlement                     # 撰寫指南自我檢查#4：以「成交後」持股判定
+
+weights:
+  default_max: 0.10                         # 五(八) 個股上限 10%
+  exceptions:
+    "2330": 0.25                            # 台積電 25%
+  # 註3：超限原因若為「加碼交易」→ 當日即記警告
+  #      超限原因若為「價格波動」→ 5 個交易日內減碼，第 6 日仍超才記警告
+  breach_grace_days_price_drift: 5
+
+cash:
+  min_pct: 0.0                              # 五(十四)(2) 負現金 → 警告
+  max_pct: 0.25                             # 五(九) 現金需 < 25%
+
+active_share:
+  # 五(十三) 最高風險條款：連續 2 個交易日 < 20% → 直接取消資格，沒有三振緩衝
+  min: 0.20
+  scope: top10_vs_each_active_etf_top10
+  formula: "0.5 * sum(abs(w_portfolio_i - w_benchmark_i))"
+  benchmark_file: rules/active_etf_benchmark.yaml
+  consecutive_days_to_disqualify: 2
+  data_source: null                         # ← 未解決，見 代辦.md P0-3
+
+trading:
+  cash_only: true                           # 五(十) 不可融資融券借券放空當沖
+  lot_size: 1000                            # 整股，不可零股
+  fee_rate: 0.001425                        # 五(十一) 買賣各收
+  tax_rate: 0.003                           # 賣出加收
+  fill_price: daily_vwap                    # 五(五) 一律採當日成交均價
+
+order_formula:
+  # 撰寫指南⑥：必須用官方演算法，不可手調
+  target_shares: "floor(target_weight * prev_nav / prev_close / 1000) * 1000"
+  order_shares: "target_shares - current_shares"
+  price_basis: prev_close                   # 前日交易所收盤價
+  holdings_basis: server_api                # GET /api/portfolio/holdings/ — 不可自行推算，超賣=拒收(C13)
+
+warnings:
+  # 五(十四) 任一情形記警告一次（當日多項僅記一次），當日交易視為無效
+  # 累計 3 次 → 取消參賽資格
+  max_before_disqualify: 3
+  triggers:
+    - 當日未繳交 D-Plan
+    - 結算現金為負或超過 25%
+    - 持股檔數非 20-30
+    - 單一個股超過權重上限
+    - 持有 150 檔名單外個股
+    - Agent 交易決策與交易行為不一致（抽檢）
+
+submission:
+  min_successful_days: 22                   # 24 個交易日至少 22 日，否則不列入排名
+  total_trading_days: 24
+  max_submits_per_day: 25                   # 超過系統阻擋
+  filename_pattern: "D-Plan_{team_id}_{trade_date}.json"
