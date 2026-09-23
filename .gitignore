@@ -7,3 +7,4 @@ config/secrets.env
 # 執行紀錄：D-Plan 與回執進版控（稽核證據），LLM 原始 IO 太肥只留 hash
 logs/runs/*/llm_raw/
 logs/runs/*/snapshot_data/
+.pytest_cache/
