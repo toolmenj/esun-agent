@@ -1,0 +1,16 @@
+# 統一換行為 LF。
+# 這不只是整潔問題：rules/ 與 skills/ 的內容算「程式碼的一部分」（撰寫指南⑦），
+# 換行符在 Windows / macOS 之間翻來翻去會產生假的版本變動，污染 code_version 對帳。
+* text=auto eol=lf
+
+*.py    text eol=lf
+*.json  text eol=lf
+*.yaml  text eol=lf
+*.yml   text eol=lf
+*.md    text eol=lf
+*.txt   text eol=lf
+*.env   text eol=lf
+
+*.pdf   binary
+*.docx  binary
+*.xlsx  binary
