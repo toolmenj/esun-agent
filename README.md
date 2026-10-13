@@ -69,7 +69,17 @@ python tools/gen_prospectus.py             # 產出 logs/prospectus/submission.d
 
 ## 三、Agent 技術架構與執行流程
 
-<!-- TODO -->
+**每日執行（目前可用的端到端版本）**：
+
+```bash
+python research/fetch_history.py --start <近 10 日> --end <今天>   # 補抓到前一交易日的資料（暫代 Part A 資料層）
+python tools/run_day.py --date <交易日>                          # 選股 → 組合 → D-Plan → 官方驗證 → logs/runs/<交易日>/
+python tools/run_day.py --date <交易日> --llm                    # 另啟用 LLM 事件否決（呼叫 API）
+python tools/run_day.py --start 2026-09-01 --days 24 --simulate  # 歷史空跑（寫 logs/dryrun/，不進版控）
+```
+
+24 個交易日模擬（2026/9/1–10/6）：每天都可提交、零拒收零警告；現金 3–9%、持股 22 檔、單檔最高 9.9%。
+同期淨值 +1.4%，150 檔等權 +5.9%。尚缺：提交 API（主辦方未提供規格）、持股 API 對帳、排程與推播。
 
 ```
 L0 資料   core/data/      TWSE / TPEx / TAIFEX / MOPS / 美股 ADR / 新聞 + 存檔
