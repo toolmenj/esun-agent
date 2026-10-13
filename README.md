@@ -119,6 +119,7 @@ L6 維運   workflow/       三段式排程、自動選版、提交與回執
 | `logs/runs/` | 每日執行紀錄（稽核證據） |
 | `logs/prospectus/` | 說明書產生紀錄與可繳交的 `submission.docx` |
 | `代辦.md` | 待辦與倒數 |
+| `分工.md` | 四個 Part 的負責人、要做的事、完成標準 |
 
 ## 注意事項
 
