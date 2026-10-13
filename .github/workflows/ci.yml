@@ -22,7 +22,7 @@ jobs:
           cache: pip
 
       - name: 安裝相依套件
-        run: pip install jsonschema pytest pyyaml python-docx
+        run: pip install jsonschema pytest pyyaml python-docx anthropic
 
       - name: 黃金案例測試
         run: python -m pytest tests/ -q
