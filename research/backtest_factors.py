@@ -31,12 +31,13 @@ from research.load import load_revenue, load_snapshots  # noqa: E402
 OUT = ROOT / "research" / "results"
 
 WEIGHT_SETS = {
+    "定案（動能0.3、量0.1）": {"price_momentum": 0.3, "revenue_momentum": 0.2, "volatility": 0.2, "volume_change": 0.1, "institutional": 0.2},
     "等權": {f: 0.2 for f in FACTORS},
     "動能為主": {"price_momentum": 0.3, "revenue_momentum": 0.3, "volatility": 0.2, "volume_change": 0.1, "institutional": 0.1},
     "價格＋波動": {"price_momentum": 0.4, "revenue_momentum": 0.1, "volatility": 0.4, "volume_change": 0.05, "institutional": 0.05},
     "不含波動": {"price_momentum": 0.25, "revenue_momentum": 0.25, "volatility": 0.0, "volume_change": 0.25, "institutional": 0.25},
 }
-MOMENTUM_LOOKBACKS = [10, 20, 60]
+MOMENTUM_LOOKBACKS = [40, 60]   # 皆跳過近 price_momentum_skip 日
 HORIZONS = [5, 20]
 TOP_N = 10
 
@@ -56,7 +57,7 @@ def run():
     base = load_params()
     daily_ret = close.pct_change()
 
-    eval_idx = range(base["min_history_days"] + max(MOMENTUM_LOOKBACKS), len(dates) - 1)
+    eval_idx = range(max(base["min_history_days"], max(MOMENTUM_LOOKBACKS) + 1), len(dates) - 1)
     rows, single = [], {}
     for lb in MOMENTUM_LOOKBACKS:
         params = copy.deepcopy(base)
@@ -91,8 +92,8 @@ def run():
                     "前10日波動%": np.nanmean(top_vol) * 100,
                 })
 
-            # 單一因子 IC（回看 20 才算，看各因子本身有沒有預測力）
-            if lb == 20:
+            # 單一因子 IC（用定案的回看 60、跳過 20），看各因子本身有沒有預測力
+            if lb == 60:
                 for f in FACTORS:
                     ics = []
                     for i in eval_idx:

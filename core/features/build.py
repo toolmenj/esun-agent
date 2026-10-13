@@ -2,7 +2,7 @@
 
 五個因子對應 rules/prospectus.yaml 宣告的選股因子（說明書寫了什麼，這裡就算什麼）：
 
-    price_momentum    價格動能    close_t / close_{t-N} - 1
+    price_momentum    價格動能    close_{t-skip} / close_{t-N} - 1（跳過近期，避開短期反轉）
     revenue_momentum  營收動能    最近 N 個已公告月份的營收年增率平均（%）
     volatility        波動率      近 N 日日對數報酬標準差
     volume_change     成交量變化  近 5 日均成交金額 / 近 60 日均成交金額
@@ -73,8 +73,8 @@ def compute(p: dict[str, pd.DataFrame], revenue: list[MonthlyRevenue], as_of: st
     enough = close.notna().sum() >= params["min_history_days"]
     tickers = enough[enough].index
 
-    n = lb["price_momentum"]
-    mom = close.iloc[-1] / close.iloc[-1 - n] - 1
+    n, skip = lb["price_momentum"], lb.get("price_momentum_skip", 0)
+    mom = close.iloc[-1 - skip] / close.iloc[-1 - n] - 1
 
     logret = np.log(close / close.shift(1))
     vol = logret.iloc[-lb["volatility"]:].std()
