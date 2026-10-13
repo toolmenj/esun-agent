@@ -18,23 +18,42 @@ python tools/validate_dplan.py tests/golden/D-Plan_TEAM_042_2026-10-27.json \
 
 # 黃金案例測試（官方正例必過、反例必擋）
 python -m pytest tests/ -q
+
+# 產生 ETF 投資策略說明文件（需先在 config/secrets.env 填入 ANTHROPIC_API_KEY）
+python tools/gen_prospectus.py --dry-run   # 只看 prompt
+python tools/gen_prospectus.py             # 產出 logs/prospectus/submission.docx
 ```
 
 ---
 
 ## 一、Agent 投資策略核心
 
-<!-- TODO -->
 初賽排名依 2026/11/27 收盤的最終 NAV 決定，各組取前 6 名晉級（同分時以 MDD 較低者勝出）。
-截斷式晉級構成凸報酬函數，因此最佳化目標是**晉級機率**而非期望報酬。
+截斷式晉級構成凸報酬函數，因此最佳化目標是**晉級機率**而非期望報酬，
+也就是刻意承擔高波動、擴大上檔空間。
 
-- 目標函數與風險預算：待補
-- 為何採高波動配置：待補
-- 與 ETF 公開說明書宣告主題的對應：待補
+**ETF 主題**（規格見 `rules/prospectus.yaml`，說明書由 `tools/gen_prospectus.py` 產出）：
+
+- 主題類型：純因子「高動能成長」，產業軟錨點「以科技成長股為主，不限產業」。
+  撰寫指南自我檢查#5 以主題產業占比檢核一致性，錨點讓占比可量測
+- 宣告的五個選股因子：價格動能、營收動能、波動率、成交量變化、法人籌碼。
+  說明書寫進去的因子，之後每份 D-Plan 的推論都必須對得上
+- 組合結構與現金在說明書只寫原則，具體參數留在 `rules/risk_limits.yaml`
+
+- 目標函數與風險預算的量化細節：待補
 
 ## 二、投資組合建構與調整邏輯
 
-<!-- TODO -->
+**決策流程：量化排序決定持股，LLM 讀事件後可否決或降權。**
+
+1. 五因子特徵（`core/features/`）→ M2 評分排序（`core/models/m2_rank.py`），
+   輸出 `SignalSet.return_rank`：當日 150 檔內百分位 0–1，1 最看好
+2. LLM 讀重大訊息、月營收公告等公開資訊，對候選股產出 `EventAdjustment`
+   （veto 乘數 0、downweight 乘數介於 0–1），每一筆都必須附原始證據，沒有證據直接拋錯
+3. 組合建構把目標權重乘上 `event_adjust` 的乘數，否決即剔除
+
+資料契約定義在 `core/contracts.py`，樣本在 `tests/fixtures/`。
+
 - 核心／衛星結構（參數見 `rules/risk_limits.yaml`）
 - 三層再平衡：①權重逼近上限強制減碼 ②維持組合變異數 ③alpha 換股
 - 無交易帶與換手成本控制
@@ -58,8 +77,10 @@ L6 維運   workflow/       三段式排程、自動選版、提交與回執
 
 ## 四、使用之模型、工具及外部資料來源
 
-<!-- TODO -->
-- LLM：見 `config/models.yaml`
+- LLM：`claude-opus-5`，adaptive thinking、effort `high`（`config/models.yaml`）。
+  Opus 5 不接受 `temperature`，確定性改靠原始輸入輸出錄製與重放
+- ETF 說明書產生器：`tools/gen_prospectus.py`，用 structured outputs 取得三欄位，
+  程式檢查官方字數、名稱格式、因子與產業錨點覆蓋，不合格回饋重寫，最多 3 輪
 - 量化模型：M1–M4，方法與驗證數字待補
 - 外部資料源與 `authority` 分類對應表：待補
 - 新聞類來源一律送 web.archive.org 存檔並填入 `archive_url`
@@ -71,7 +92,7 @@ L6 維運   workflow/       三段式排程、自動選版、提交與回執
 本專案的人機界線如下，三項皆可驗證：
 
 1. **確定性重放** — 給定當日資料快照，重跑可重現逐位元相同的 D-Plan
-   （`tools/replay_day.py`，LLM temperature=0 且原始回應錄製落盤）
+   （`tools/replay_day.py`，LLM 原始回應錄製落盤，重放時讀錄製檔而非重新呼叫）
 2. **版本對帳** — 每份 D-Plan 的 `agent_metadata.code_version` 對應當天實際執行的 git commit；
    初賽期間不改寫歷史，無改動日亦有 commit
 3. **選版自動化** — 同日多版一律取「最後一個通過 validator 的版本」，人不得挑選
@@ -94,7 +115,9 @@ L6 維運   workflow/       三段式排程、自動選版、提交與回執
 | `core/` | 資料、特徵、模型、組合、委託、記帳、D-Plan 組裝與驗證 |
 | `tools/` | CLI：驗證、重放、回測、證據鏈圖、對帳 |
 | `tests/golden/` | 官方正反例黃金測試 |
+| `tests/fixtures/` | 各層契約的樣本資料（合成資料，只測介面，不可回測） |
 | `logs/runs/` | 每日執行紀錄（稽核證據） |
+| `logs/prospectus/` | 說明書產生紀錄與可繳交的 `submission.docx` |
 | `代辦.md` | 待辦與倒數 |
 
 ## 注意事項
