@@ -7,5 +7,13 @@ llm:
 quant:
   m1_vol:      {enabled: true,  method: "HAR-RV pooled OLS", horizon: 5, train_window: 120, target_hit_rate: 0.65}  # LightGBM 殘差修正未實作
   m2_rank:     {enabled: true,  method: "five-factor z-score composite → percentile", params: rules/factor_params.yaml}
+  # 正式選股策略（core/models/strategy.py）：高波動名單內的機器學習排序 + Agent 自主校正
+  strategy:
+    universe: "近 20 日波動前 50 名"        # core/models/ml_rank.UNIVERSE_N
+    label: "隔天均價買進、持有 5 日"         # ml_rank.HORIZON
+    methods: [LightGBM, Ridge, 純高波動, 短期反轉]
+    retrain_every: 5                         # 每 5 個交易日用最新已實現資料重訓
+    window: 20                               # 自主校正看最近 20 個已實現日
+    failsafe: equal                          # 全部方法失準時等權（回測報酬優於「退回純高波動」）
   m3_overnight: {enabled: false, method: "close/vwap spread"}
   m4_regime:   {enabled: false, method: "market regime classifier"}

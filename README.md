@@ -44,13 +44,21 @@ python tools/gen_prospectus.py             # 產出 logs/prospectus/submission.d
 
 ## 二、投資組合建構與調整邏輯
 
-**決策流程：量化排序決定持股，LLM 讀事件後可否決或降權。**
+**決策流程：高波動名單內機器學習排序 + Agent 自主校正，LLM 讀事件後可否決或降權。**
+入口 `core/models/signals.build_signals`，策略 `core/models/strategy.py`，研究與回測見 `research/README.md`。
 
-1. 五因子特徵（`core/features/`）→ M2 評分排序（`core/models/m2_rank.py`），
-   輸出 `SignalSet.return_rank`：當日 150 檔內百分位 0–1，1 最看好
-2. LLM 讀重大訊息、月營收公告等公開資訊，對候選股產出 `EventAdjustment`
+1. 每天取近 20 日波動最高的 50 檔（高波動是範圍，不是加分項）
+2. 四種方法影子預測「隔天均價買進、持有 5 日」的報酬：LightGBM、Ridge（皆以五因子的多種版本為特徵，
+   每 5 天以已實現資料重訓）、純高波動、短期反轉
+3. **自主校正**：依各方法最近 20 個已實現日的預測力（IC）自動配權，全部失準時等權；
+   每日紀錄寫入 `calibration.json`，由 LLM 在 market_view 交代權重變化。開賽期間人不介入
+4. 綜合分數轉為名單內百分位 → `SignalSet.return_rank`
+5. LLM 讀重大訊息、月營收公告等公開資訊，對候選股產出 `EventAdjustment`
    （veto 乘數 0、downweight 乘數介於 0–1），每一筆都必須附原始證據，沒有證據直接拋錯
-3. 組合建構把目標權重乘上 `event_adjust` 的乘數，否決即剔除
+6. 組合建構把目標權重乘上 `event_adjust` 的乘數，否決即剔除
+
+回測（2025/5–2026/10，扣費稅、價格還原除權息）：+411%，150 檔等權 +187%；任意 24 日報酬中位數 +12.5%。
+最近 4.5 個月（2026/5–10）−6.7%、基準 +11.8%，詳見 `research/README.md`。
 
 資料契約定義在 `core/contracts.py`，樣本在 `tests/fixtures/`。
 
@@ -61,7 +69,17 @@ python tools/gen_prospectus.py             # 產出 logs/prospectus/submission.d
 
 ## 三、Agent 技術架構與執行流程
 
-<!-- TODO -->
+**每日執行（目前可用的端到端版本）**：
+
+```bash
+python research/fetch_history.py --start <近 10 日> --end <今天>   # 補抓到前一交易日的資料（暫代 Part A 資料層）
+python tools/run_day.py --date <交易日>                          # 選股 → 組合 → D-Plan → 官方驗證 → logs/runs/<交易日>/
+python tools/run_day.py --date <交易日> --llm                    # 另啟用 LLM 事件否決（呼叫 API）
+python tools/run_day.py --start 2026-09-01 --days 24 --simulate  # 歷史空跑（寫 logs/dryrun/，不進版控）
+```
+
+24 個交易日模擬（2026/9/1–10/6）：每天都可提交、零拒收零警告；現金 3–9%、持股 22 檔、單檔最高 9.9%。
+同期淨值 +1.4%，150 檔等權 +5.9%。尚缺：提交 API（主辦方未提供規格）、持股 API 對帳、排程與推播。
 
 ```
 L0 資料   core/data/      TWSE / TPEx / TAIFEX / MOPS / 美股 ADR / 新聞 + 存檔

@@ -64,6 +64,10 @@ def compute(p: dict[str, pd.DataFrame], revenue: list[MonthlyRevenue], as_of: st
 
     n, skip = lb["price_momentum"], lb.get("price_momentum_skip", 0)
     mom = close.iloc[-1 - skip] / close.iloc[-1 - n] - 1
+    # 拉回：扣掉最近 skip 日的漲幅（中期強勢、短期沒有追高）。權重 0 即不扣
+    pullback = lb.get("price_pullback_weight", 0.0)
+    if pullback and skip:
+        mom = mom - pullback * (close.iloc[-1] / close.iloc[-1 - skip] - 1)
 
     logret = np.log(close / close.shift(1))
     vol = logret.iloc[-lb["volatility"]:].std()

@@ -11,3 +11,8 @@ logs/runs/*/snapshot_data/
 
 # Part C 研究用歷史資料（research/fetch_history.py 產出），不進版控
 data/
+
+# 歷史空跑與冒煙測試（不是正式稽核證據）
+logs/dryrun/
+logs/smoke/
+logs/dryrun_state*.json

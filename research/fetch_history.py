@@ -133,6 +133,25 @@ def fetch_revenue(year, month, tickers):
     return {"period": f"{year}-{month:02d}", "available_from": nxt.isoformat(), "rows": out}
 
 
+def fetch_exrights(start: date, end: date, tickers) -> list[dict]:
+    """除權除息計算結果表（上市 TWT49U、上櫃 exDailyQ）。還原比例 = 除權息參考價 / 除權息前收盤價。"""
+    def roc(s):
+        s = s.replace("年", "/").replace("月", "/").replace("日", "")
+        y, m, d = (int(x) for x in s.split("/"))
+        return date(y + 1911, m, d).isoformat()
+    out = []
+    twse = get_json(f"https://www.twse.com.tw/rwd/zh/exRight/TWT49U?startDate={start:%Y%m%d}&endDate={end:%Y%m%d}&response=json")
+    for row in twse.get("data", []):
+        if row[1] in tickers and num(row[3]) and num(row[4]):
+            out.append({"date": roc(row[0]), "ticker": row[1], "prev_close": num(row[3]), "ref": num(row[4]), "kind": row[6]})
+    time.sleep(PAUSE)
+    tpex = get_json(f"https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ?startDate={start:%Y/%m/%d}&endDate={end:%Y/%m/%d}&response=json")
+    for row in tpex["tables"][0]["data"]:
+        if row[1] in tickers and num(row[3]) and num(row[4]):
+            out.append({"date": roc(row[0]), "ticker": row[1], "prev_close": num(row[3]), "ref": num(row[4]), "kind": row[8].strip()})
+    return sorted(out, key=lambda e: (e["date"], e["ticker"]))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", default="2026-03-02")
@@ -156,6 +175,12 @@ def main():
                 path.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
                 print(f"月營收 {y}-{m:02d}：{len(rec['rows'])} 檔", flush=True)
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+
+    ex = fetch_exrights(date.fromisoformat(args.start), end, tickers)
+    old = OUT / "exrights.json"
+    merged = {(e["date"], e["ticker"]): e for e in (json.loads(old.read_text(encoding="utf-8")) if old.exists() else []) + ex}
+    old.write_text(json.dumps(sorted(merged.values(), key=lambda e: (e["date"], e["ticker"])), ensure_ascii=False), encoding="utf-8")
+    print(f"除權息紀錄 {len(ex)} 筆（累計 {len(merged)} 筆）", flush=True)
 
     day_dir = OUT / "daily"
     day_dir.mkdir(parents=True, exist_ok=True)

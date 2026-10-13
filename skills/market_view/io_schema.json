@@ -5,6 +5,7 @@
     "required": [
       "market_observations",
       "regime_signal",
+      "calibration",
       "posture"
     ],
     "properties": {
@@ -30,6 +31,12 @@
         }
       },
       "regime_signal": {
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "calibration": {
         "type": [
           "object",
           "null"
