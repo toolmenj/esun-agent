@@ -8,31 +8,20 @@
     volume_change     成交量變化  近 5 日均成交金額 / 近 60 日均成交金額
     institutional     法人籌碼    近 N 日三大法人淨買超金額 / 同期成交金額
 
-輸入是逐日的 MarketSnapshot（Part A 的正式資料層，或 research/ 的研究資料轉成的同格式），
-月營收另外傳入——它目前不在 MarketSnapshot 契約裡。
+輸入是逐日的 MarketSnapshot（Part A 的正式資料層，或 research/ 的研究資料轉成的同格式）。
+月營收取自最後一天快照的 revenue 欄位；計算時仍會再濾一次 available_from，防止資料層誤放未來資料。
 """
 
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import yaml
 
-from core.contracts import FeatureFrame, MarketSnapshot
+from core.contracts import FeatureFrame, MarketSnapshot, MonthlyRevenue  # noqa: F401（MonthlyRevenue 供舊 import 路徑使用）
 
 PARAMS_PATH = Path(__file__).resolve().parents[2] / "rules" / "factor_params.yaml"
 FACTORS = ["price_momentum", "revenue_momentum", "volatility", "volume_change", "institutional"]
-
-
-@dataclass
-class MonthlyRevenue:
-    """一家公司一個月份的營收公告。available_from 之前（不含）不得使用。"""
-    ticker: str
-    period: str              # 'YYYY-MM'，營收所屬月份
-    available_from: str      # 'YYYY-MM-DD'，法定公告期限次日，回測一律以此為可用日
-    revenue: float
-    yoy_pct: float
 
 
 def load_params(path=PARAMS_PATH) -> dict:
@@ -95,10 +84,11 @@ def compute(p: dict[str, pd.DataFrame], revenue: list[MonthlyRevenue], as_of: st
     return df[FACTORS]
 
 
-def build_features(history: list[MarketSnapshot], revenue: list[MonthlyRevenue], params: dict | None = None) -> FeatureFrame:
+def build_features(history: list[MarketSnapshot], params: dict | None = None) -> FeatureFrame:
     """以 history 最後一天為 t，產出 t 日特徵。缺值不放進 dict（契約規定）。"""
     params = params or load_params()
-    as_of = max(s.date for s in history)
+    latest = max(history, key=lambda s: s.date)
+    as_of, revenue = latest.date, latest.revenue
     df = compute(panels(history), revenue, as_of, params)
     values = {
         t: {f: float(v) for f, v in row.items() if pd.notna(v) and np.isfinite(v)}

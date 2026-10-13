@@ -14,8 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from core.contracts import EventAdjustment, NewsItem
-from core.features.build import MonthlyRevenue
+from core.contracts import EventAdjustment, MonthlyRevenue, NewsItem
 from core.models.llm import llm_config, record, structured_call
 
 RULES_PATH = Path(__file__).resolve().parents[2] / "rules" / "event_rules.yaml"

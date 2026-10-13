@@ -1,6 +1,8 @@
 """Part C 對外的單一入口：快照歷史 → SignalSet。Part D 的 run_day 只呼叫這裡。
 
-    signals = build_signals(history, revenue, news, holdings=["2330", ...], log_dir="logs/runs/<date>/llm_raw")
+    signals = build_signals(history, news, holdings=["2330", ...], log_dir="logs/runs/<date>/llm_raw")
+
+月營收取自 history 最後一天快照的 revenue 欄位（MarketSnapshot 契約）。
 
 順序：五因子特徵 → M2 排序 → M1 波動度 → 候選股（排名前 N + 現有持股）交給 LLM 讀事件。
 """
@@ -11,7 +13,7 @@ from pathlib import Path
 import yaml
 
 from core.contracts import MarketSnapshot, NewsItem, SignalSet
-from core.features.build import MonthlyRevenue, build_features, load_params, panels
+from core.features.build import build_features, load_params, panels
 from core.models import event_veto, m1_vol, m2_rank
 from core.models.llm import llm_config
 
@@ -23,10 +25,11 @@ def _m1_cfg():
     return cfg["quant"]["m1_vol"]
 
 
-def build_signals(history: list[MarketSnapshot], revenue: list[MonthlyRevenue], news: list[NewsItem],
-                  holdings: list[str] = (), *, client=None, log_dir=None, use_llm: bool = True) -> SignalSet:
+def build_signals(history: list[MarketSnapshot], news: list[NewsItem] = (), holdings: list[str] = (), *,
+                  client=None, log_dir=None, use_llm: bool = True) -> SignalSet:
     params = load_params()
-    features = build_features(history, revenue, params)
+    features = build_features(history, params)
+    revenue = max(history, key=lambda s: s.date).revenue
     as_of = features.date
     rank = m2_rank.rank_returns(features, params)
 

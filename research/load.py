@@ -7,14 +7,15 @@
 import json
 from pathlib import Path
 
-from core.contracts import MarketSnapshot, Quote
-from core.features.build import MonthlyRevenue
+from core.contracts import MarketSnapshot, MonthlyRevenue, Quote
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "research"
 
 
 def load_snapshots(data=DATA) -> list[MarketSnapshot]:
+    """每份快照只放當天已可取得的月營收（available_from ≤ date），與正式資料層同規則。"""
+    revenue = sorted(load_revenue(data), key=lambda r: r.available_from)
     snaps = []
     for path in sorted((Path(data) / "daily").glob("*.json")):
         rec = json.loads(path.read_text(encoding="utf-8"))
@@ -29,7 +30,8 @@ def load_snapshots(data=DATA) -> list[MarketSnapshot]:
             if shares is not None:
                 inst[t] = shares * q["close"] / 1e8  # 股數 × 收盤價 → 億元（近似）
         snaps.append(MarketSnapshot(date=rec["date"], quotes=quotes, taiex={}, institutional=inst,
-                                    us_close={}, adr={}, futures_night={}))
+                                    us_close={}, adr={}, futures_night={},
+                                    revenue=[r for r in revenue if r.available_from <= rec["date"]]))
     return snaps
 
 

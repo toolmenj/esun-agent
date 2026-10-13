@@ -9,14 +9,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from core.contracts import MarketSnapshot, NewsItem, Quote
-from core.features.build import FACTORS, MonthlyRevenue, build_features, load_params, panels
+from core.contracts import MarketSnapshot, MonthlyRevenue, NewsItem, Quote
+from core.features.build import FACTORS, build_features, load_params, panels
 from core.models import event_veto, m1_vol, m2_rank
 
 TICKERS = ["1111", "2222", "3333", "4444", "5555"]
 
 
-def make_history(n_days=80, seed=0):
+def make_history(n_days=80, seed=0, revenue=None):
     rng = np.random.default_rng(seed)
     d, days = date(2026, 6, 1), []
     while len(days) < n_days:
@@ -33,7 +33,7 @@ def make_history(n_days=80, seed=0):
             vol = int(rng.integers(1_000_000, 3_000_000))
             quotes[t] = Quote(t, day, price[t], price[t], price[t], price[t], vol, vol * price[t], price[t])
             inst[t] = float(rng.normal(0, 1))
-        snaps.append(MarketSnapshot(day, quotes, {}, inst, {}, {}, {}))
+        snaps.append(MarketSnapshot(day, quotes, {}, inst, {}, {}, {}, revenue=list(revenue or [])))
     return snaps
 
 
@@ -43,7 +43,7 @@ REVENUE = [MonthlyRevenue(t, f"2026-0{m}", f"2026-0{m + 1}-11", 1000.0, yoy)
 
 
 def test_features_have_all_declared_factors():
-    ff = build_features(make_history(), REVENUE)
+    ff = build_features(make_history(revenue=REVENUE))
     assert ff.feature_names == FACTORS
     assert set(ff.values) == set(TICKERS)
     assert all(set(v) == set(FACTORS) for v in ff.values.values())
@@ -61,8 +61,8 @@ def test_features_ignore_future_rows():
 
 
 def test_revenue_not_used_before_available():
-    hist = make_history(80)                      # 最後一天在 2026-09 中旬
-    ff = build_features(hist, REVENUE)
+    hist = make_history(80, revenue=REVENUE)     # 最後一天在 2026-09 中旬
+    ff = build_features(hist)
     last = max(s.date for s in hist)
     # 2026-08 的營收 2026-09-11 才可用；最後一天若在那之前，平均不能含 +50 那筆
     expect_months = [5, 6, 7, 8] if last >= "2026-09-11" else [5, 6, 7]
@@ -72,20 +72,20 @@ def test_revenue_not_used_before_available():
 
 
 def test_volatility_factor_orders_by_true_vol():
-    ff = build_features(make_history(80, seed=1), REVENUE)
+    ff = build_features(make_history(80, seed=1, revenue=REVENUE))
     vol = [ff.values[t]["volatility"] for t in TICKERS]
     assert vol == sorted(vol)
 
 
 def test_rank_is_percentile_and_deterministic():
-    ff = build_features(make_history(), REVENUE)
+    ff = build_features(make_history(revenue=REVENUE))
     r1, r2 = m2_rank.rank_returns(ff), m2_rank.rank_returns(ff)
     assert r1 == r2
     assert min(r1.values()) == 0.0 and max(r1.values()) == 1.0
 
 
 def test_rank_follows_weights():
-    ff = build_features(make_history(), REVENUE)
+    ff = build_features(make_history(revenue=REVENUE))
     params = load_params()
     only_rev = {**params, "weights": {f: (1.0 if f == "revenue_momentum" else 0.0) for f in FACTORS}}
     r = m2_rank.rank_returns(ff, only_rev)
@@ -174,6 +174,14 @@ def test_revenue_turning_negative_becomes_event():
 
 def test_build_signals_end_to_end_without_llm():
     from core.models.signals import build_signals
-    s = build_signals(make_history(150, seed=3), REVENUE, [], use_llm=False)
+    s = build_signals(make_history(150, seed=3, revenue=REVENUE), use_llm=False)
     assert set(s.return_rank) == set(s.vol_forecast) == set(TICKERS)
     assert s.event_adjust == {}
+
+
+def test_future_revenue_in_snapshot_is_still_ignored():
+    """資料層若誤把尚未公告的月營收放進快照，特徵仍不得使用。"""
+    future = [MonthlyRevenue(t, "2026-12", "2027-01-11", 1.0, 999.0) for t in TICKERS]
+    a = build_features(make_history(80, revenue=REVENUE))
+    b = build_features(make_history(80, revenue=REVENUE + future))
+    assert a == b
