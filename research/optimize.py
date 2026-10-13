@@ -167,7 +167,7 @@ def stage2(top=3):
     return save("stage2", rows)
 
 
-def stage3(top=2):
+def stage3(top=3):
     s2 = pd.read_csv(OUT / "optimize_stage2.csv").head(top)
     rows = []
     for _, b in s2.iterrows():

@@ -11,10 +11,10 @@ quant:
   strategy:
     universe_n: 50                           # 每天取近 20 日波動前 N 名
     horizon: 5                               # 標籤：隔天均價買進、持有 H 日
-    methods: [LightGBM, Ridge, 純高波動, 短期反轉]
+    methods: [LightGBM, Ridge, 純高波動]       # 2026-10-14 一個月最佳化：拿掉短期反轉（research/results/optimize.md）
     retrain_every: 5                         # 每 5 個交易日用最新已實現資料重訓
     window: 20                               # 自主校正看最近 20 個已實現日
-    failsafe: equal                          # 全部方法失準時：equal 等權／pure_vol 退回純高波動
+    failsafe: pure_vol                       # 全部方法失準時：equal 等權／pure_vol 退回純高波動（最佳化選定 pure_vol）
     # 組合規則（tools/run_day.py 的 MVP 組合；Part B 正式版亦應讀這裡）
     portfolio:
       core_n: 10
