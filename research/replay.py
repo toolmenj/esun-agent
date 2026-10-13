@@ -54,12 +54,13 @@ def targets(rank: pd.Series, held=(), buffer: int = 0) -> dict[str, tuple[str, f
     return out
 
 
-def run(start=None, end=None, data_from=None, buffer=0, every=1, band=BAND, band_on_rebalance_only=False):
+def run(start=None, end=None, data_from=None, buffer=0, every=1, band=BAND, band_on_rebalance_only=False, params=None, scores=None):
+    """scores：{date: Series(ticker → 分數)}，給了就用它選股（例如機器學習預測），不用五因子綜合分數。"""
     snaps = [s for s in load_snapshots() if not data_from or s.date >= data_from]   # 資料須連續，不可跨斷層
     revenue = load_revenue()
     p = panels(snaps)
     close, vwap = p["close"], vwap_panel(snaps)
-    params = load_params()
+    params = params or load_params()
     names = {t["ticker"]: t["name"] for t in yaml.safe_load((ROOT / "rules" / "universe.yaml").read_text(encoding="utf-8"))["tickers"]}
 
     dates = list(close.index)
@@ -125,7 +126,16 @@ def run(start=None, end=None, data_from=None, buffer=0, every=1, band=BAND, band
                       "cash_pct": cash / nav, "holdings": len(shares), "turnover_pct": traded / nav})
 
         # ---- 3. 收盤後選股，明天執行
-        if i < last:
+        if i < last and scores is not None:
+            sc = scores.get(d)
+            if sc is not None and len(sc) >= CORE_N + SAT_N:
+                rank = (sc.rank(method="average") - 1) / (len(sc) - 1)
+                if (i - first) % every == 0 or pending is None:
+                    pending = targets(rank, set(shares), buffer)
+                for t, (role, w) in pending.items():
+                    picks.append({"date": d, "ticker": t, "name": names.get(t, ""), "role": role, "target_w": w,
+                                  "rank_pct": round(float(rank.get(t, np.nan)), 4)})
+        elif i < last:
             f = compute(p, revenue, d, params)
             ff = FeatureFrame(d, {t: r.dropna().to_dict() for t, r in f.iterrows()}, FACTORS)
             score = composite(ff, params)
