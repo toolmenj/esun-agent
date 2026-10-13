@@ -88,14 +88,38 @@ class FeatureFrame:
 
 
 @dataclass
+class EventAdjustment:
+    """LLM 讀事件（重訊、月營收公告等）後，對量化候選股的否決或降權。
+
+    L3 組合建構必須套用：目標權重 × multiplier（veto 即剔除）。
+    來源不放 source_id——S 編號要到組裝 D-Plan 時才連續編號——而是附原始證據，
+    由 core/dplan/build.py 轉成 sources。沒有證據的調整不得產出。
+    """
+    ticker: Ticker
+    action: Literal["veto", "downweight"]
+    multiplier: float              # veto 固定 0.0；downweight 介於 0 與 1 之間（不含）
+    reason: str                    # 一句話，之後成為 inference.logic 的素材
+    evidence: list[NewsItem]
+
+    def __post_init__(self):
+        if not self.evidence:
+            raise ValueError(f"{self.ticker} 的事件調整沒有證據")
+        if self.action == "veto" and self.multiplier != 0.0:
+            raise ValueError(f"{self.ticker} veto 的 multiplier 必須是 0.0")
+        if self.action == "downweight" and not 0.0 < self.multiplier < 1.0:
+            raise ValueError(f"{self.ticker} downweight 的 multiplier 必須介於 0 與 1 之間")
+
+
+@dataclass
 class SignalSet:
     """模型輸出。缺值就不要放進 dict，不要用 0 或 NaN 填。"""
     date: str
     vol_forecast: dict[Ticker, float] = field(default_factory=dict)      # M1 預測日波動度
-    return_rank: dict[Ticker, float] = field(default_factory=dict)       # M2 排序分數（越高越看好）
+    return_rank: dict[Ticker, float] = field(default_factory=dict)       # M2 當日 150 檔內百分位，0–1，1 最看好
     overnight: dict[Ticker, float] = field(default_factory=dict)         # M3 隔夜收斂訊號
     regime: Optional[Regime] = None                                      # M4 → market_view.regime
     regime_confidence: Optional[float] = None
+    event_adjust: dict[Ticker, EventAdjustment] = field(default_factory=dict)  # LLM 否決／降權
 
 
 # ---------------------------------------------------------------- L3 組合層

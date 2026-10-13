@@ -12,7 +12,7 @@ SPEC = yaml.safe_load(gp.SPEC.read_text(encoding="utf-8"))
 
 GOOD = {
     "name": "主動高動能成長",
-    "theme": "聚焦營收與股價動能最強之台股成長型企業",
+    "theme": "以科技成長股為主，聚焦營收與股價動能最強之台股企業",
     "philosophy": (
         "本 ETF 不限產業，追求初賽期間淨值最大化成長。AI Agent 每日依價格動能、營收動能、"
         "波動率、成交量變化與法人籌碼等因子，對一百五十檔標的評分排序並建構目標權重，"
@@ -55,6 +55,12 @@ def test_philosophy_length_ignores_whitespace():
 def test_every_declared_factor_must_appear():
     errors = gp.check({**GOOD, "philosophy": GOOD["philosophy"].replace("法人籌碼", "市場資訊")}, SPEC)
     assert len(errors) == 1 and "法人籌碼" in errors[0]
+
+
+def test_industry_anchor_must_appear():
+    fields = {**GOOD, "theme": "聚焦營收與股價動能最強之台股企業"}
+    errors = gp.check(fields, SPEC)
+    assert len(errors) == 1 and "產業錨點" in errors[0]
 
 
 def test_fill_template(tmp_path):
