@@ -48,6 +48,16 @@ class Quote:
 
 
 @dataclass
+class MonthlyRevenue:
+    """一家公司一個月份的營收公告。available_from 之前（不含）不得使用。"""
+    ticker: Ticker
+    period: str              # 'YYYY-MM'，營收所屬月份
+    available_from: str      # 'YYYY-MM-DD'，法定公告期限（次月 10 日）的次日，回測一律以此為可用日
+    revenue: float           # 千元
+    yoy_pct: float           # 年增率（%）
+
+
+@dataclass
 class MarketSnapshot:
     """某一交易日收盤後的世界狀態。point-in-time，不得含當日之後的資訊。
 
@@ -61,6 +71,8 @@ class MarketSnapshot:
     adr: dict[str, float]                      # {'TSM_adr_chg_pct':…}
     futures_night: dict[str, float]            # {'txf_night_close':…, 'gap_vs_day_pct':…}
     news: list["NewsItem"] = field(default_factory=list)
+    # t 日已可取得的月營收（available_from ≤ date），至少近 13 個月，供營收動能與年增率比較
+    revenue: list[MonthlyRevenue] = field(default_factory=list)
     snapshot_hash: str = ""
 
 

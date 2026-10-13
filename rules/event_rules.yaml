@@ -1,0 +1,53 @@
+# LLM 事件否決／降權規則 — 「我方 mandate」，改這裡就是改版，要換 code_version
+#
+# 分工：LLM 只判斷「這檔股票的事件屬於哪一類、引用哪幾則證據」；
+#       動作與乘數由程式依類別套用，不讓 LLM 自己決定數字（同類事件處置一致、可解釋）。
+# 沒有證據就不調整；LLM 不確定時必須選 none。
+# 2026-10-25 隨其他參數凍結。
+
+lookback_days: 5          # 只看 as_of 往前 N 個日曆日內發布的事件
+
+categories:
+  # ---- 否決：剔除，乘數 0
+  - id: halt_disaster
+    action: veto
+    multiplier: 0.0
+    label: 停工或重大災害
+    definition: 工廠停工、火災、地震等災害造成產能重大損失，或主要營運據點停擺
+  - id: accounting
+    action: veto
+    multiplier: 0.0
+    label: 財報不實或會計師非無保留意見
+    definition: 財報重編、會計師出具保留／否定／無法表示意見，或主管機關認定財報不實
+  - id: litigation
+    action: veto
+    multiplier: 0.0
+    label: 重大訴訟或法律處分
+    definition: 公司或負責人涉及重大訴訟、檢調搜索、起訴，或受主管機關重大處分
+  - id: control_dispute
+    action: veto
+    multiplier: 0.0
+    label: 經營權之爭
+    definition: 董事會改選爭議、委託書大戰、公開收購等經營權爭奪
+  - id: disposition
+    action: veto
+    multiplier: 0.0
+    label: 處置或全額交割
+    definition: 列為處置股票、變更交易方法（全額交割）或停止買賣
+
+  # ---- 降權：乘數 0.5
+  - id: revenue_turn_negative
+    action: downweight
+    multiplier: 0.5
+    label: 月營收年增率轉負
+    definition: 最新公告月營收年增率由正轉負
+  - id: guidance_cut
+    action: downweight
+    multiplier: 0.5
+    label: 下修財測
+    definition: 公司公告或法說會下修營收、獲利或毛利率展望
+  - id: insider_selling
+    action: downweight
+    multiplier: 0.5
+    label: 大股東申報轉讓
+    definition: 董監事、經理人或大股東申報轉讓持股

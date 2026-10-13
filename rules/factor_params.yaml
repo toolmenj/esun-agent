@@ -1,0 +1,25 @@
+# 五因子特徵與 M2 排序參數 — 「我方 mandate」，改這裡就是改版，要換 code_version
+# 因子名稱必須與 rules/prospectus.yaml 宣告的五個因子一一對應（說明書與交易要對得上）。
+# 2026-10-25 隨其他參數凍結。
+#
+# 回看期間與權重的選擇依據：research/backtest_factors.py 的回測結果（見 research/README.md）
+
+lookback:
+  price_momentum: 60          # 價格動能：第 N 日前到第 skip 日前的報酬（中期趨勢）
+  price_momentum_skip: 20     # 跳過最近 20 日：回測顯示含近期的報酬有短期反轉（IC 為負）
+  volatility: 20              # 波動率：近 N 日日報酬標準差
+  volume_short: 5             # 成交量變化：近 5 日均成交金額 ÷ 近 60 日均成交金額
+  volume_long: 60
+  institutional: 10           # 法人籌碼：近 N 日三大法人淨買超金額 ÷ 同期成交金額
+  revenue_months: 3           # 營收動能：最近 N 個「已公告」月份的年增率平均
+
+# 五因子合成權重（各因子先做橫斷面 z 分數，截尾 ±3，再加權）
+# 2026-10-13 定案：成交量變化回測為反向，保留（說明書已宣告）但降到 0.1，省下的給價格動能
+weights:
+  price_momentum: 0.3
+  revenue_momentum: 0.2
+  volatility: 0.2
+  volume_change: 0.1
+  institutional: 0.2
+
+min_history_days: 61           # 歷史不足的標的不排序（新上市、資料缺漏）
