@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from core.models import ml_rank  # noqa: E402
+from core.models.self_calibrate import calibrate  # noqa: E402
 from research.load import load_snapshots  # noqa: E402
 from research.replay import run, summarize  # noqa: E402
 
@@ -54,6 +55,7 @@ def evaluate(pred: pd.Series, data: pd.DataFrame, name: str) -> list[dict]:
 
 
 def main():
+    OUT.mkdir(parents=True, exist_ok=True)
     snaps, start = contiguous(load_snapshots())
     print(f"使用資料：{start} 起，{len(snaps)} 個交易日")
     data = ml_rank.build_dataset(snaps)
@@ -62,7 +64,18 @@ def main():
     preds["LightGBM"], imp = ml_rank.walk_forward(data, "lgbm")
     preds["Ridge（線性）"], _ = ml_rank.walk_forward(data, "ridge")
     uni = data[data["in_universe"]]
-    preds["純高波動（對照）"] = uni["rv_20_raw"].loc[preds["LightGBM"].index]
+    preds["純高波動"] = uni["rv_20_raw"].loc[preds["LightGBM"].index]
+    base = {"LightGBM": preds["LightGBM"], "Ridge（線性）": preds["Ridge（線性）"], "純高波動": preds["純高波動"]}
+    fwd = uni["fwd"]
+    mode_rows = []
+    for label, fs in (("自主校正（失準→純高波動）", "pure_vol"), ("自主校正（失準→等權）", "equal")):
+        preds[label], logs = calibrate(base, fwd, failsafe=fs, vol_key="純高波動")
+        modes = pd.Series([lg.mode for lg in logs]).value_counts(normalize=True).round(3) * 100
+        mode_rows.append({"方法": label, **modes.to_dict()})
+        if fs == "pure_vol":
+            pd.DataFrame([{"date": lg.date, "mode": lg.mode, **{f"w_{k}": v for k, v in lg.weights.items()},
+                           **{f"ic_{k}": v for k, v in lg.ic.items()}} for lg in logs]).to_csv(
+                OUT / "calibration_log.csv", index=False, encoding="utf-8-sig")
 
     ic_rows = sum((evaluate(p, data, n) for n, p in preds.items()), [])
     ic_table = pd.DataFrame(ic_rows)
@@ -73,6 +86,8 @@ def main():
         scores = {d: g.droplevel("date") for d, g in p.groupby(level="date")}
         for pname, a, b in PERIODS:
             s0 = max(a, first_pred)
+            if s0 > b or b < start:
+                continue                                 # 這段期間沒有資料或還沒有預測
             daily, _, _ = run(start=s0, end=b, data_from=start, buffer=13, every=5, band=0.03, scores=scores)
             if len(daily) < 30:
                 continue
@@ -88,6 +103,7 @@ def main():
           f"標籤＝隔天均價買進、持有 {ml_rank.HORIZON} 日\n",
           "## 預測力（波動前 50 名內）\n", ic_table.to_markdown(index=False),
           "\n## 回放淨值（每週換股、緩衝、帶寬 3%，扣費稅）\n", nav_table.to_markdown(index=False),
+          "\n## 自主校正模式占比（%）\n", pd.DataFrame(mode_rows).to_markdown(index=False),
           "\n## LightGBM 特徵重要度（各次重訓平均）\n", top_imp.to_frame("重要度").to_markdown()]
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "ml_backtest.md").write_text("\n".join(md), encoding="utf-8")
