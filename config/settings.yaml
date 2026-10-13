@@ -1,4 +1,4 @@
-team_id: "TEAM_XXX"                 # TODO: 主辦方配發後填入，勿自行改動
+team_id: "TEAM_11105"               # 主辦方配發，勿自行改動
 timezone: "Asia/Taipei"
 initial_nav: 1000000000             # 初始 10 億虛擬本金（辦章四）
 contest:
