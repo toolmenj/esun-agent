@@ -8,3 +8,6 @@ config/secrets.env
 logs/runs/*/llm_raw/
 logs/runs/*/snapshot_data/
 .pytest_cache/
+
+# Part C 研究用歷史資料（research/fetch_history.py 產出），不進版控
+data/

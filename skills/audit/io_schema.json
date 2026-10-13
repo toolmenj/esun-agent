@@ -1,3 +1,70 @@
 {
-  "_todo": "定義此 Skill 的輸入輸出契約，供單元測試與型別檢查使用"
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "dplan",
+      "validator_findings"
+    ],
+    "properties": {
+      "dplan": {
+        "type": "object"
+      },
+      "validator_findings": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      }
+    }
+  },
+  "output": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "issues",
+      "summary"
+    ],
+    "properties": {
+      "issues": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "check",
+            "severity",
+            "refs",
+            "message"
+          ],
+          "properties": {
+            "check": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8
+            },
+            "severity": {
+              "enum": [
+                "block",
+                "warn",
+                "info"
+              ]
+            },
+            "refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "message": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "summary": {
+        "type": "string"
+      }
+    }
+  }
 }

@@ -5,7 +5,7 @@ llm:
   effort: high                      # Opus 5 不接受 temperature（400）；確定性重放改靠下一行的錄製回應
   record_raw_io: true               # 原始輸入輸出落盤，重放時走錄製回應
 quant:
-  m1_vol:      {enabled: true,  method: "HAR-RV + LightGBM residual", target_hit_rate: 0.65}
-  m2_rank:     {enabled: false, method: "Ridge / LightGBM"}
+  m1_vol:      {enabled: true,  method: "HAR-RV pooled OLS", horizon: 5, train_window: 120, target_hit_rate: 0.65}  # LightGBM 殘差修正未實作
+  m2_rank:     {enabled: true,  method: "five-factor z-score composite → percentile", params: rules/factor_params.yaml}
   m3_overnight: {enabled: false, method: "close/vwap spread"}
   m4_regime:   {enabled: false, method: "market regime classifier"}
