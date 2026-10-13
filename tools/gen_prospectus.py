@@ -80,6 +80,7 @@ USER_TEMPLATE = """\
 3. philosophy（投資理念）：{phil_min} 至 {phil_max} 字（不計空白），說明為何選擇此主題、主要投資邏輯，
    以及希望追求的投資目標。必須明確提到每一個宣告的選股因子（{factor_names}），
    並說明 AI Agent 的決策機制。
+4. theme 或 philosophy 必須寫出產業錨點「{anchor}」。
 </欄位要求>"""
 
 
@@ -93,6 +94,7 @@ def build_user_prompt(spec_text, spec):
         phil_min=PHILOSOPHY_RANGE[0],
         phil_max=PHILOSOPHY_RANGE[1],
         factor_names="、".join(f["name"] for f in spec["factors"]),
+        anchor=spec["industry_anchor"]["statement"],
     )
 
 
@@ -125,6 +127,13 @@ def check(fields, spec):
     n = char_count(philosophy)
     if not lo <= n <= hi:
         errors.append(f"philosophy 必須介於 {lo} 至 {hi} 字（目前 {n} 字）")
+
+    anchor = spec["industry_anchor"]
+    if not any(k in theme + philosophy for k in anchor["keywords"]):
+        errors.append(
+            f"theme 或 philosophy 必須寫出產業錨點「{anchor['statement']}」"
+            f"（需出現以下任一詞：{'、'.join(anchor['keywords'])}）"
+        )
 
     for factor in spec["factors"]:
         if not any(k in philosophy for k in factor["keywords"]):
