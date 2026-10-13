@@ -15,7 +15,7 @@ from research.load import load_snapshots  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 DIR = ROOT / "research" / "results" / "replay"
-FACTOR_LABELS = {"price_momentum": "價格動能", "revenue_momentum": "營收動能", "volatility": "波動率",
+FACTOR_LABELS = {"price_momentum": "中期動能", "revenue_momentum": "營收動能", "volatility": "波動率",
                  "volume_change": "成交量", "institutional": "法人"}
 
 
@@ -24,6 +24,9 @@ def main():
     picks = pd.read_csv(DIR / "picks.csv", dtype={"date": str, "ticker": str})
     trades = pd.read_csv(DIR / "trades.csv", dtype={"date": str, "ticker": str})
     summary = json.loads((DIR / "summary.json").read_text(encoding="utf-8"))
+    calib_path = DIR / "calibration.csv"
+    calib = pd.read_csv(calib_path, dtype={"date": str}) if calib_path.exists() else None
+    fmode = "pct" if "pct_price_momentum" in picks.columns else "z"
 
     # 選後 20 天實際報酬（t+1 均價進、t+20 均價出）。只用來事後檢視，選股當下看不到
     vw = vwap_panel([s for s in load_snapshots() if s.date >= picks["date"].min()])
@@ -41,7 +44,11 @@ def main():
         "factors": FACTOR_LABELS,
         "daily": [[r.date, round(r.nav_index, 5), round(r.bench_index, 5), round(r.cash_pct, 4), int(r.holdings),
                    round(r.turnover_pct, 4)] for r in daily.itertuples()],
-        "picks": {d: [[r.ticker, r.name, r.role, r.rank_pct, None if pd.isna(r.fwd20) else r.fwd20] + [r[f"z_{k}"] for k in FACTOR_LABELS]
+        "fmode": fmode,
+        "calib": {} if calib is None else {r["date"]: [r["mode"], {c[2:]: round(float(r[c]), 2) for c in calib.columns
+                                                              if c.startswith("w_") and pd.notna(r[c]) and r[c] > 0}]
+                                         for _, r in calib.iterrows()},
+        "picks": {d: [[r.ticker, r.name, r.role, r.rank_pct, None if pd.isna(r.fwd20) else r.fwd20] + [None if pd.isna(r[f"{fmode}_{k}"]) else r[f"{fmode}_{k}"] for k in FACTOR_LABELS]
                       for _, r in g.iterrows()] for d, g in picks.groupby("date")},
         "fwdAll": {d: (None if (i := vdates.index(d)) + 20 >= len(vdates) else
                        round(float((vw.iloc[i + 20] / vw.iloc[i + 1] - 1).mean()), 4)) for d in picks["date"].unique()},
@@ -110,8 +117,9 @@ td.r,th.r{text-align:right}
 <div class="wrap">
   <header>
     <h1>逐日選股回放</h1>
-    <p class="lede">用五因子排序每天收盤後選股、隔天以成交均價成交，看每天選了哪些股、買賣了什麼、淨值怎麼走。
-    組合規則是簡化版（核心 10 檔各 8.8%、衛星 12 檔各 0.9%、無交易帶 1.5%），不含 LLM 否決，已扣手續費與證交稅。</p>
+    <p class="lede">正式策略的逐日回放：每天先篩出波動最高的 50 檔，四個模型（LightGBM、Ridge、純高波動、短期反轉）滾動預測，
+    Agent 依各模型最近 20 天的實績自動配權，選出 22 檔；隔天以成交均價成交。每 5 天換股、續抱前 35 名、無交易帶 3%，
+    價格已還原除權息，已扣手續費與證交稅，不含 LLM 否決。組合規則是簡化版（核心 10 檔各 8.8%、衛星 12 檔各 0.9%）。</p>
     <p class="note" id="period"></p>
   </header>
 
@@ -140,7 +148,7 @@ td.r,th.r{text-align:right}
         <h2 style="margin-bottom:6px">當天收盤後的選股（22 檔）</h2>
         <div class="tbl"><table id="picks"></table></div>
         <p class="note">「選後20天報酬」是隔天均價買進、持有 20 個交易日的實際報酬，<b>選股當下看不到</b>，放在這裡供事後檢視；表頭下方顯示 22 檔平均與 150 檔全體平均。
-        因子欄是選股當下的 z 分數（0 = 150 檔平均，正 = 該特徵偏高），是「為什麼選它」，不是報酬。</p>
+        因子欄是選股當下該特徵在 150 檔內的百分位（50 = 中間，越高越強；正式策略）或 z 分數（五因子版），是「為什麼選它」，不是報酬。</p>
         <p class="note" id="fwd-summary"></p>
       </div>
       <div>
@@ -220,7 +228,9 @@ hit.addEventListener("click", ev => { const d = days[idxAt(ev)]; const j = pickD
 const slider = document.getElementById("slider");
 slider.min = 0; slider.max = pickDays.length - 1; slider.step = 1;
 let cur = pickDays.length - 1;
-const zcell = v => v == null ? `<td class="r num">—</td>` : `<td class="r num ${v > 0.5 ? "up" : v < -0.5 ? "dn" : ""}">${v > 0 ? "+" : ""}${Number(v).toFixed(1)}</td>`;
+const zcell = D.fmode === "pct"
+  ? v => v == null ? `<td class="r num">—</td>` : `<td class="r num ${v >= 70 ? "up" : v <= 30 ? "dn" : ""}">${Math.round(v)}</td>`
+  : v => v == null ? `<td class="r num">—</td>` : `<td class="r num ${v > 0.5 ? "up" : v < -0.5 ? "dn" : ""}">${v > 0 ? "+" : ""}${Number(v).toFixed(1)}</td>`;
 function show(j) {
   cur = Math.max(0, Math.min(pickDays.length - 1, j)); slider.value = cur;
   const d = pickDays[cur], prev = cur > 0 ? new Set(D.picks[pickDays[cur-1]].map(p => p[0])) : new Set();
@@ -228,7 +238,9 @@ function show(j) {
   document.getElementById("day-title").textContent = d;
   selLine.setAttribute("x1", x(di)); selLine.setAttribute("x2", x(di));
   const nav = D.daily[di];
-  document.getElementById("day-note").textContent = `當天收盤：策略淨值 ${nav[1].toFixed(3)}、基準 ${nav[2].toFixed(3)}、持股 ${nav[4]} 檔、現金 ${pct(nav[3],1)}`;
+  const cb = D.calib[d];
+  const modeTxt = cb ? `｜自主校正（${{weighted:"依實績配權", failsafe:"全部失準→等權", warmup:"暖機等權"}[cb[0]] || cb[0]}）：` + Object.entries(cb[1]).map(([k, w]) => `${k} ${Math.round(w*100)}%`).join("、") : "";
+  document.getElementById("day-note").textContent = `當天收盤：策略淨值 ${nav[1].toFixed(3)}、基準 ${nav[2].toFixed(3)}、持股 ${nav[4]} 檔、現金 ${pct(nav[3],1)}` + modeTxt;
   const rows = D.picks[d].slice().sort((a, b) => b[3] - a[3]);
   document.getElementById("picks").innerHTML = `<thead><tr><th>角色</th><th>代號</th><th>名稱</th><th class="r">排名</th><th class="r">選後20天報酬</th>${fk.map(k => `<th class="r">${D.factors[k]}</th>`).join("")}</tr></thead><tbody>` +
     rows.map(p => `<tr><td><span class="pill ${p[2]==="核心"?"core":""}">${p[2]}</span></td><td class="num">${p[0]}</td><td>${p[1]}${cur>0 && !prev.has(p[0]) ? '<span class="new">新進</span>' : ""}</td><td class="r num">${p[3].toFixed(2)}</td><td class="r num ${p[4]==null?"":p[4]>0?"up":"dn"}">${p[4]==null?"—":(p[4]>0?"+":"")+(p[4]*100).toFixed(1)+"%"}</td>${p.slice(5).map(zcell).join("")}</tr>`).join("") + "</tbody>";

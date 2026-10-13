@@ -176,14 +176,44 @@ def summarize(daily: pd.DataFrame) -> dict:
     }
 
 
+FACTOR_PROXY = {"price_momentum": "mom_60_20", "revenue_momentum": "rev_yoy_3m", "volatility": "rv_20",
+                "volume_change": "turn_ratio", "institutional": "inst_20"}
+
+
+def run_ml(start=None, end=None):
+    """正式策略（core/models/strategy.py 的回測版）：四法滾動預測 + 自主校正，每 5 天換股、續抱前 35 名、帶寬 3%。"""
+    from core.models import ml_rank
+    from core.models.self_calibrate import calibrate
+    snaps = load_snapshots()
+    data = ml_rank.build_dataset(snaps)
+    uni = data[data["in_universe"]]
+    lg, _ = ml_rank.walk_forward(data, "lgbm")
+    rd, _ = ml_rank.walk_forward(data, "ridge")
+    preds = {"LightGBM": lg, "Ridge": rd, "純高波動": uni["rv_20_raw"].loc[lg.index], "短期反轉": -uni["ret_5"].loc[lg.index]}
+    cal, logs = calibrate(preds, uni["fwd"], failsafe="equal", vol_key="純高波動", window=20, metric="ic")
+    scores = {d: g.droplevel("date") for d, g in cal.groupby(level="date")}
+    start = max(start or "", min(scores))
+    daily, picks, trades = run(start, end, buffer=13, every=5, band=0.03, scores=scores)
+    for f, col in FACTOR_PROXY.items():                  # 選股當下的因子百分位（150 檔內）
+        picks[f"pct_{f}"] = [round(float(data[col].get((d, t), np.nan)) * 100, 0) for d, t in zip(picks["date"], picks["ticker"])]
+    calib = pd.DataFrame([{"date": lg_.date, "mode": lg_.mode, **{f"w_{k}": v for k, v in lg_.weights.items()}} for lg_ in logs])
+    return daily, picks, trades, calib
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--start")
     ap.add_argument("--end")
     ap.add_argument("--data-from", help="只用這天以後的資料（資料中間有斷層時用）")
+    ap.add_argument("--strategy", choices=["five_factor", "ml"], default="ml")
     args = ap.parse_args()
-    daily, picks, trades = run(args.start, args.end, args.data_from)
     OUT.mkdir(parents=True, exist_ok=True)
+    if args.strategy == "ml":
+        daily, picks, trades, calib = run_ml(args.start, args.end)
+        calib.to_csv(OUT / "calibration.csv", index=False, encoding="utf-8-sig")
+    else:
+        daily, picks, trades = run(args.start, args.end, args.data_from)
+        (OUT / "calibration.csv").unlink(missing_ok=True)
     daily.to_csv(OUT / "daily.csv", index=False, encoding="utf-8-sig")
     picks.to_csv(OUT / "picks.csv", index=False, encoding="utf-8-sig")
     trades.to_csv(OUT / "trades.csv", index=False, encoding="utf-8-sig")
