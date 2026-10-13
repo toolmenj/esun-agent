@@ -4,9 +4,14 @@
 """
 
 import json
+import sys
 from pathlib import Path
 
 import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from research.backtest_factors import vwap_panel  # noqa: E402
+from research.load import load_snapshots  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 DIR = ROOT / "research" / "results" / "replay"
@@ -20,13 +25,26 @@ def main():
     trades = pd.read_csv(DIR / "trades.csv", dtype={"date": str, "ticker": str})
     summary = json.loads((DIR / "summary.json").read_text(encoding="utf-8"))
 
+    # 選後 20 天實際報酬（t+1 均價進、t+20 均價出）。只用來事後檢視，選股當下看不到
+    vw = vwap_panel([s for s in load_snapshots() if s.date >= picks["date"].min()])
+    vdates = list(vw.index)
+    def fwd(d, t, h=20):
+        i = vdates.index(d) if d in vdates else None
+        if i is None or i + h >= len(vdates):
+            return None
+        a, b = vw.iloc[i + 1].get(t), vw.iloc[i + h].get(t)
+        return None if pd.isna(a) or pd.isna(b) else round(float(b / a - 1), 4)
+    picks["fwd20"] = [fwd(d, t) for d, t in zip(picks["date"], picks["ticker"])]
+
     data = {
         "summary": summary,
         "factors": FACTOR_LABELS,
         "daily": [[r.date, round(r.nav_index, 5), round(r.bench_index, 5), round(r.cash_pct, 4), int(r.holdings),
                    round(r.turnover_pct, 4)] for r in daily.itertuples()],
-        "picks": {d: [[r.ticker, r.name, r.role, r.rank_pct] + [r[f"z_{k}"] for k in FACTOR_LABELS]
+        "picks": {d: [[r.ticker, r.name, r.role, r.rank_pct, None if pd.isna(r.fwd20) else r.fwd20] + [r[f"z_{k}"] for k in FACTOR_LABELS]
                       for _, r in g.iterrows()] for d, g in picks.groupby("date")},
+        "fwdAll": {d: (None if (i := vdates.index(d)) + 20 >= len(vdates) else
+                       round(float((vw.iloc[i + 20] / vw.iloc[i + 1] - 1).mean()), 4)) for d in picks["date"].unique()},
         "trades": {d: [[r.ticker, r.name, r.side, int(r.shares), int(r.amount)] for _, r in g.iterrows()]
                    for d, g in trades.groupby("date")},
     }
@@ -121,7 +139,9 @@ td.r,th.r{text-align:right}
       <div>
         <h2 style="margin-bottom:6px">當天收盤後的選股（22 檔）</h2>
         <div class="tbl"><table id="picks"></table></div>
-        <p class="note">因子欄是當天 150 檔內的 z 分數（0 = 平均，正 = 偏高）；排名是百分位，1.00 = 第一名。</p>
+        <p class="note">「選後20天報酬」是隔天均價買進、持有 20 個交易日的實際報酬，<b>選股當下看不到</b>，放在這裡供事後檢視；表頭下方顯示 22 檔平均與 150 檔全體平均。
+        因子欄是選股當下的 z 分數（0 = 150 檔平均，正 = 該特徵偏高），是「為什麼選它」，不是報酬。</p>
+        <p class="note" id="fwd-summary"></p>
       </div>
       <div>
         <h2 style="margin-bottom:6px" id="trades-title">隔天成交</h2>
@@ -210,8 +230,13 @@ function show(j) {
   const nav = D.daily[di];
   document.getElementById("day-note").textContent = `當天收盤：策略淨值 ${nav[1].toFixed(3)}、基準 ${nav[2].toFixed(3)}、持股 ${nav[4]} 檔、現金 ${pct(nav[3],1)}`;
   const rows = D.picks[d].slice().sort((a, b) => b[3] - a[3]);
-  document.getElementById("picks").innerHTML = `<thead><tr><th>角色</th><th>代號</th><th>名稱</th><th class="r">排名</th>${fk.map(k => `<th class="r">${D.factors[k]}</th>`).join("")}</tr></thead><tbody>` +
-    rows.map(p => `<tr><td><span class="pill ${p[2]==="核心"?"core":""}">${p[2]}</span></td><td class="num">${p[0]}</td><td>${p[1]}${cur>0 && !prev.has(p[0]) ? '<span class="new">新進</span>' : ""}</td><td class="r num">${p[3].toFixed(2)}</td>${p.slice(4).map(zcell).join("")}</tr>`).join("") + "</tbody>";
+  document.getElementById("picks").innerHTML = `<thead><tr><th>角色</th><th>代號</th><th>名稱</th><th class="r">排名</th><th class="r">選後20天報酬</th>${fk.map(k => `<th class="r">${D.factors[k]}</th>`).join("")}</tr></thead><tbody>` +
+    rows.map(p => `<tr><td><span class="pill ${p[2]==="核心"?"core":""}">${p[2]}</span></td><td class="num">${p[0]}</td><td>${p[1]}${cur>0 && !prev.has(p[0]) ? '<span class="new">新進</span>' : ""}</td><td class="r num">${p[3].toFixed(2)}</td><td class="r num ${p[4]==null?"":p[4]>0?"up":"dn"}">${p[4]==null?"—":(p[4]>0?"+":"")+(p[4]*100).toFixed(1)+"%"}</td>${p.slice(5).map(zcell).join("")}</tr>`).join("") + "</tbody>";
+  const f = rows.map(p => p[4]).filter(v => v != null);
+  const all = D.fwdAll[d];
+  document.getElementById("fwd-summary").textContent = f.length
+    ? `這 22 檔選後 20 天平均 ${(f.reduce((a,b)=>a+b,0)/f.length*100).toFixed(2)}%，上漲 ${f.filter(v=>v>0).length} 檔；同期 150 檔全體平均 ${all==null?"—":(all*100).toFixed(2)+"%"}`
+    : "這天之後不足 20 個交易日，還看不到選後報酬";
   const tr = (next && D.trades[next]) || [];
   document.getElementById("trades-title").textContent = next ? `隔天（${next}）成交 ${tr.length} 筆` : "隔天成交";
   document.getElementById("trades").innerHTML = tr.length ? `<thead><tr><th>方向</th><th>代號</th><th>名稱</th><th class="r">張數</th><th class="r">金額（萬）</th></tr></thead><tbody>` +
