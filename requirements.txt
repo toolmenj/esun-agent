@@ -6,3 +6,5 @@ lightgbm
 pytest
 anthropic>=1.13
 python-docx
+tabulate
+lxml
