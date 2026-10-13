@@ -4,9 +4,17 @@
 
 月營收取自 history 最後一天快照的 revenue 欄位（MarketSnapshot 契約）。
 
-順序：五因子特徵 → M2 排序 → M1 波動度 → 候選股（排名前 N + 現有持股）交給 LLM 讀事件。
+順序：
+1. 排序：歷史足夠時用正式策略（core/models/strategy.py：高波動名單內的機器學習 + 自主校正），
+   不足時退回五因子綜合分數（M2）。機器學習只排序高波動名單內的 50 檔，名單外的標的不給排名
+2. M1 波動度預測：全部標的都給（部位大小與現有持股都需要）
+3. 候選股（排名前 N + 現有持股）交給 LLM 讀事件，否決或降權
+
+自主校正當天的紀錄（各方法 IC、權重、模式）寫到 log_dir/calibration.json，供組裝 D-Plan 時由 LLM 解釋。
 """
 
+import json
+from dataclasses import asdict
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -14,7 +22,7 @@ import yaml
 
 from core.contracts import MarketSnapshot, NewsItem, SignalSet
 from core.features.build import build_features, load_params, panels
-from core.models import event_veto, m1_vol, m2_rank
+from core.models import event_veto, m1_vol, m2_rank, strategy
 from core.models.llm import llm_config
 
 N_CANDIDATES = 40   # 送 LLM 審查的排名前段檔數（核心＋衛星最多 30 檔，多留緩衝給換股）
@@ -25,17 +33,28 @@ def _m1_cfg():
     return cfg["quant"]["m1_vol"]
 
 
+def rank_today(history: list[MarketSnapshot]) -> tuple[dict[str, float], dict]:
+    """回傳 (排名, 診斷)。歷史足夠用機器學習＋自主校正，否則退回五因子。"""
+    score, calib = strategy.ml_scores(history)
+    if score is not None:
+        return strategy.to_rank(score), {"method": "ml_self_calibrated", **asdict(calib)}
+    params = load_params()
+    rank = m2_rank.rank_returns(build_features(history, params), params)
+    return rank, {"method": "five_factor_fallback", "reason": f"歷史不足 {strategy.required_days()} 個交易日"}
+
+
 def build_signals(history: list[MarketSnapshot], news: list[NewsItem] = (), holdings: list[str] = (), *,
                   client=None, log_dir=None, use_llm: bool = True) -> SignalSet:
-    params = load_params()
-    features = build_features(history, params)
-    revenue = max(history, key=lambda s: s.date).revenue
-    as_of = features.date
-    rank = m2_rank.rank_returns(features, params)
+    latest = max(history, key=lambda s: s.date)
+    as_of, revenue = latest.date, latest.revenue
+    rank, diag = rank_today(history)
+    if log_dir:
+        Path(log_dir).mkdir(parents=True, exist_ok=True)
+        (Path(log_dir) / "calibration.json").write_text(
+            json.dumps({"date": as_of, **diag}, ensure_ascii=False, indent=2), encoding="utf-8")
 
     m1 = _m1_cfg()
     vol, _ = m1_vol.fit_predict(panels(history)["close"], as_of, horizon=m1["horizon"], train_window=m1["train_window"])
-    vol = {t: v for t, v in vol.items() if t in rank}
 
     adjust = {}
     if use_llm:

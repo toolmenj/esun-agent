@@ -24,7 +24,7 @@ OUT = ROOT / "research" / "results"
 PERIODS = [("2025 下半", "2025-05-01", "2025-12-31"), ("2026", "2026-01-01", "2026-12-31")]
 
 
-def contiguous(snaps, max_gap_days=10):
+def contiguous(snaps, max_gap_days=20):   # 農曆春節連假可達 12 天，不可誤判為斷層
     """資料中間若有斷層（還沒抓完），只取最後一段連續資料。"""
     ds = pd.to_datetime([s.date for s in snaps])
     cut = 0

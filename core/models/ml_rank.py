@@ -134,21 +134,30 @@ def predict(model, rows: pd.DataFrame, kind: str) -> pd.Series:
 
 
 def walk_forward(data: pd.DataFrame, kind: str = "lgbm", horizon: int = HORIZON,
-                 retrain_every: int = RETRAIN_EVERY, min_train_dates: int = MIN_TRAIN_DATES):
-    """滾動預測。回傳 (預測 Series[date, ticker], 每次重訓的特徵重要度)。只預測波動篩選後的名單。"""
-    uni = data[data["in_universe"]]
+                 retrain_every: int = RETRAIN_EVERY, min_train_dates: int = MIN_TRAIN_DATES,
+                 high_vol_only: bool = True, predict_from: str | None = None):
+    """滾動預測。回傳 (預測 Series[date, ticker], 每次重訓的特徵重要度)。
+
+    high_vol_only=True 只在波動篩選後的名單內訓練與預測；False 用全部 150 檔。
+    predict_from：只輸出這天以後的預測（正式每日執行用）。重訓時點與完整回測相同，
+    所以同一份歷史下，正式執行與回測得到逐位元相同的預測。
+    """
+    uni = data[data["in_universe"]] if high_vol_only else data
     dates = sorted(uni.index.get_level_values("date").unique())
     preds, importances = [], []
-    model = None
+    model, fit_at = None, None                         # fit_at：目前模型（或應有模型）的重訓時點
     for i, d in enumerate(dates):
         last_train = i - horizon - 1                   # d' ≤ t − H − 1：標籤已實現
         if last_train + 1 < min_train_dates:
             continue
-        if model is None or (i - min_train_dates) % retrain_every == 0:
-            train = uni.loc[dates[0]:dates[last_train]]
-            model = fit(train, kind)
+        if fit_at is None or (i - min_train_dates) % retrain_every == 0:
+            fit_at, model = i, None
+        if predict_from and d < predict_from:
+            continue
+        if model is None:
+            model = fit(uni.loc[dates[0]:dates[fit_at - horizon - 1]], kind)
             if kind == "lgbm":
-                importances.append(pd.Series(model.feature_importances_, index=FEATURES, name=d))
+                importances.append(pd.Series(model.feature_importances_, index=FEATURES, name=dates[fit_at]))
         preds.append(predict(model, uni.loc[[d]], kind))
     imp = pd.DataFrame(importances) if importances else pd.DataFrame(columns=FEATURES)
     return pd.concat(preds) if preds else pd.Series(dtype=float), imp

@@ -84,3 +84,38 @@ def test_walk_forward_is_deterministic_and_ridge_runs():
     assert list(imp.columns) == ml_rank.FEATURES
     r, _ = ml_rank.walk_forward(df, "ridge", min_train_dates=100)
     assert len(r) == len(a)
+
+
+def test_predict_from_matches_full_walk_forward():
+    """正式每日只預測最近幾天，結果必須與完整回測逐位元相同。"""
+    df = ml_rank.build_dataset(make_history(160))
+    full, _ = ml_rank.walk_forward(df, "lgbm", min_train_dates=100)
+    cut = sorted(full.index.get_level_values("date").unique())[-12]
+    part, _ = ml_rank.walk_forward(df, "lgbm", min_train_dates=100, predict_from=cut)
+    pd.testing.assert_series_equal(part, full[full.index.get_level_values("date") >= cut])
+
+
+def test_strategy_today_matches_full_backtest(monkeypatch):
+    """正式每日執行（只預測最近幾天）的今日分數，必須與完整滾動回測＋校正的最後一天相同。"""
+    from core.models import strategy
+    from core.models.self_calibrate import calibrate
+    monkeypatch.setattr(ml_rank, "MIN_TRAIN_DATES", 100)
+    snaps = make_history(170)
+    cfg = {"window": 20, "failsafe": "equal"}
+    today_score, log = strategy.ml_scores(snaps, cfg)
+
+    data = ml_rank.build_dataset(snaps)
+    uni = data[data["in_universe"]]
+    lg, _ = ml_rank.walk_forward(data, "lgbm")
+    rd, _ = ml_rank.walk_forward(data, "ridge")
+    preds = {"LightGBM": lg, "Ridge": rd, "純高波動": uni["rv_20_raw"].loc[lg.index], "短期反轉": -uni["ret_5"].loc[lg.index]}
+    full, logs = calibrate(preds, uni["fwd"], failsafe="equal", vol_key="純高波動", window=20, metric="ic")
+    last = sorted(uni.index.get_level_values("date").unique())[-1]
+    pd.testing.assert_series_equal(today_score.sort_index(), full.xs(last, level="date").sort_index(), check_names=False)
+    assert log.weights == logs[-1].weights
+
+
+def test_strategy_falls_back_when_history_short():
+    from core.models import signals
+    rank, diag = signals.rank_today(make_history(90))
+    assert diag["method"] == "five_factor_fallback" and len(rank) > 0
