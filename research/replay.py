@@ -54,7 +54,7 @@ def targets(rank: pd.Series, held=(), buffer: int = 0) -> dict[str, tuple[str, f
     return out
 
 
-def run(start=None, end=None, data_from=None, buffer=0, every=1, band=BAND, band_on_rebalance_only=False, params=None, scores=None):
+def run(start=None, end=None, data_from=None, buffer=0, every=1, band=BAND, band_on_rebalance_only=False, params=None, scores=None, invest_scale=None):
     """scores：{date: Series(ticker → 分數)}，給了就用它選股（例如機器學習預測），不用五因子綜合分數。"""
     snaps = [s for s in load_snapshots() if not data_from or s.date >= data_from]   # 資料須連續，不可跨斷層
     revenue = load_revenue()
@@ -132,6 +132,9 @@ def run(start=None, end=None, data_from=None, buffer=0, every=1, band=BAND, band
                 rank = (sc.rank(method="average") - 1) / (len(sc) - 1)
                 if (i - first) % every == 0 or pending is None:
                     pending = targets(rank, set(shares), buffer)
+                    k = (invest_scale or {}).get(d, 1.0)          # 例：模型全部失準時降低持股比重
+                    if k != 1.0:
+                        pending = {t: (role, w * k) for t, (role, w) in pending.items()}
                 for t, (role, w) in pending.items():
                     picks.append({"date": d, "ticker": t, "name": names.get(t, ""), "role": role, "target_w": w,
                                   "rank_pct": round(float(rank.get(t, np.nan)), 4)})
