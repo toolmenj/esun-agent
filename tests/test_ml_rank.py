@@ -101,7 +101,7 @@ def test_strategy_today_matches_full_backtest(monkeypatch):
     from core.models.self_calibrate import calibrate
     monkeypatch.setattr(ml_rank, "MIN_TRAIN_DATES", 100)
     snaps = make_history(170)
-    cfg = {"window": 20, "failsafe": "equal"}
+    cfg = {"window": 20, "failsafe": "equal", "horizon": 5, "universe_n": 50, "methods": ["LightGBM", "Ridge", "純高波動", "短期反轉"]}
     today_score, log = strategy.ml_scores(snaps, cfg)
 
     data = ml_rank.build_dataset(snaps)

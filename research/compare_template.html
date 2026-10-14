@@ -1,0 +1,243 @@
+<title>策略效果比較</title>
+<style>
+:root{
+  --bg:#F4F5F2; --surface:#FCFCFB; --sunk:#ECEEEA; --ink:#121714; --ink-2:#4F5953; --ink-3:#7C857F; --line:#D7DCD8; --grid:#E6E9E6;
+  --c0:#2a78d6; --c1:#eb6834; --c2:#1baf7a; --bench:#8B928D; --th:#4F5953; --pos:#1f7a4d; --neg:#c23b3b; --hl:#E8F0FA;
+  --mono:"IBM Plex Mono",ui-monospace,Consolas,monospace; --sans:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;
+  --bg:#121614; --surface:#1A1F1C; --sunk:#222825; --ink:#ECF0ED; --ink-2:#B4BDB7; --ink-3:#86908A; --line:#323A35; --grid:#29302C;
+  --c0:#3987e5; --c1:#d95926; --c2:#199e70; --bench:#8E9691; --th:#B4BDB7; --pos:#4cc38a; --neg:#ef7a7a; --hl:#1C2A3A;}}
+:root[data-theme="dark"]{color-scheme:dark;
+  --bg:#121614; --surface:#1A1F1C; --sunk:#222825; --ink:#ECF0ED; --ink-2:#B4BDB7; --ink-3:#86908A; --line:#323A35; --grid:#29302C;
+  --c0:#3987e5; --c1:#d95926; --c2:#199e70; --bench:#8E9691; --th:#B4BDB7; --pos:#4cc38a; --neg:#ef7a7a; --hl:#1C2A3A;}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14.5px;line-height:1.6;margin:0;padding-inline:16px;padding-block:28px 56px}
+.wrap{max-width:1140px;margin:0 auto;display:grid;gap:20px}
+h1{font-size:clamp(24px,4vw,32px);margin:0;font-weight:900;text-wrap:balance}
+h2{font-size:17px;margin:0}
+p{margin:0}
+.lede{color:var(--ink-2);max-width:80ch;margin-top:6px}
+.note{font-size:12.5px;color:var(--ink-3)}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;display:grid;gap:12px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;border-radius:0;background:var(--surface);padding:5px 12px}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--surface)}
+button,select{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:5px 12px;border-radius:7px;cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--c0);outline-offset:2px}
+.tbl{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--grid);white-space:nowrap}
+th{color:var(--ink-2);font-weight:600;font-size:12.5px;vertical-align:bottom;white-space:normal}
+td.r,th.r{text-align:right}
+td.best{font-weight:700;background:var(--hl)}
+.sw{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:8px;vertical-align:-1px}
+.sw.dash{height:0;border-top:2px dashed var(--bench);border-radius:0;width:14px;vertical-align:3px}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;color:var(--ink-2)}
+.legend i{display:inline-block;width:18px;height:2px;vertical-align:middle;margin-right:6px}
+.chart-wrap{position:relative}
+svg{display:block;width:100%;height:auto}
+.tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12.5px;box-shadow:0 4px 14px rgba(0,0,0,.12);min-width:190px;display:grid;gap:2px;top:8px}
+.tip[hidden]{display:none}
+.tip .row{display:flex;justify-content:space-between;gap:14px}
+.cols{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:16px}
+@media (max-width:860px){.cols{grid-template-columns:1fr}}
+.day-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.day-bar input[type=range]{flex:1;min-width:200px}
+.pill{font-size:11.5px;padding:1px 7px;border-radius:99px;background:var(--sunk);color:var(--ink-2)}
+.pill.core{font-weight:700;color:var(--ink)}
+.up{color:var(--pos)} .dn{color:var(--neg)}
+.callout{border-left:3px solid var(--th);padding:6px 12px;color:var(--ink-2);font-size:13.5px;background:var(--sunk);border-radius:0 8px 8px 0}
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>策略效果比較</h1>
+    <p class="lede">用 2024/10 起的歷史資料，比較各設定如果每天都可以「開賽」，24 個交易日後的結果。全部是滾動訓練、不偷看未來，
+      隔天以成交均價成交，已扣手續費與證交稅，價格已還原除權息。</p>
+  </header>
+
+  <div class="callout">這兩年台股是大多頭（基準 17 個月 +187%），所以所有數字都偏樂觀；空頭行情沒有出現在資料裡。比賽規定現金要低於 25%，大盤若在比賽期間下跌，任何組合都可能虧損。</div>
+
+  <section class="card">
+    <div class="bar">
+      <h2>總覽：如果在任一天開賽，24 天後會怎樣</h2>
+      <div class="seg" role="group" aria-label="期間">
+        <button type="button" id="p-all" aria-pressed="true">全期 2025/5–2026/10</button>
+        <button type="button" id="p-val" aria-pressed="false">只看 2026（驗證期）</button>
+      </div>
+    </div>
+    <div class="tbl"><table id="kpi"></table></div>
+    <p class="note">「衝進前 6 名」＝24 天報酬勝過同期隨機挑 22 檔的 3000 支模擬隊伍中的前 4%（150 隊取前 6）。藍底是該欄最好的設定。驗證期的數字沒有參與參數挑選，比較可信。</p>
+  </section>
+
+  <section class="card">
+    <h2>淨值（起始 = 1.00）</h2>
+    <div class="legend" id="nav-legend"></div>
+    <div class="chart-wrap" id="nav-wrap"><svg id="nav" viewBox="0 0 1000 340" role="img" aria-label="各設定的淨值走勢"></svg><div class="tip" id="nav-tip" hidden></div></div>
+  </section>
+
+  <section class="card">
+    <div class="bar">
+      <h2>從每一天開賽，24 天後的報酬</h2>
+      <select id="r24-cfg" aria-label="選擇設定"></select>
+    </div>
+    <div class="legend" id="r24-legend"></div>
+    <div class="chart-wrap" id="r24-wrap"><svg id="r24" viewBox="0 0 1000 300" role="img" aria-label="任意 24 日報酬"></svg><div class="tip" id="r24-tip" hidden></div></div>
+    <p class="note">橫軸是開賽日。線在 0 以上代表那天開賽、24 天後是賺的；超過虛線（前 6 名門檻）代表能衝進前 6 名。最近 24 天開賽的還看不到結果。</p>
+  </section>
+
+  <section class="card">
+    <div class="day-bar">
+      <select id="day-cfg" aria-label="選擇設定"></select>
+      <button type="button" id="prev">← 前一天</button>
+      <span class="num" id="day-title" style="font-weight:600"></span>
+      <button type="button" id="next">後一天 →</button>
+      <input type="range" id="slider" aria-label="選擇日期">
+    </div>
+    <p class="note" id="day-note"></p>
+    <div class="cols">
+      <div><h2 style="margin-bottom:6px">當天收盤後選的 22 檔</h2><div class="tbl"><table id="picks"></table></div>
+        <p class="note">「之後 24 天」是從當天收盤持有 24 個交易日的實際漲跌（事後才看得到）。</p></div>
+      <div><h2 style="margin-bottom:6px" id="trades-title">隔天成交</h2><div class="tbl"><table id="trades"></table></div></div>
+    </div>
+  </section>
+</div>
+
+<script>
+const D = __DATA__;
+const COLORS = ["var(--c0)", "var(--c1)", "var(--c2)"];
+const days = D.dates;
+const series = D.configs.map((c, i) => ({...c, color: COLORS[i]})).concat([{...D.bench, key: "bench", color: "var(--bench)", dash: true}]);
+const fmt = (v, d=1) => v == null ? "—" : (v > 0 ? "+" : "") + v.toFixed(d) + "%";
+const ns = "http://www.w3.org/2000/svg";
+const el = (svg, tag, a) => { const e = document.createElementNS(ns, tag); for (const k in a) e.setAttribute(k, a[k]); svg.appendChild(e); return e; };
+const swatch = s => s.dash ? `<span class="sw dash"></span>` : `<span class="sw" style="background:${s.color}"></span>`;
+
+// ---------------- KPI
+let period = "all";
+function kpi() {
+  const cols = [["pos","24 天正報酬機率",1],["top6","衝進前 6 名機率",1],["med","24 天報酬中位數",1],["p10","最差 10% 的情況",1],["min","最差一次",1]];
+  const best = {};
+  cols.forEach(([k]) => best[k] = Math.max(...D.configs.map(c => c.stats[period][k])));
+  const rows = series.map(s => {
+    const st = s.stats[period];
+    const cells = cols.map(([k]) => `<td class="r num ${!s.dash && st[k] === best[k] ? "best" : ""}">${k === "pos" || k === "top6" ? st[k].toFixed(1) + "%" : fmt(st[k])}</td>`).join("");
+    return `<tr><td>${swatch(s)}${s.label}</td>${cells}<td class="r num">${fmt(s.total, 0)}</td><td class="r num">${fmt(s.mdd)}</td></tr>`;
+  }).join("");
+  document.getElementById("kpi").innerHTML = `<thead><tr><th>設定</th>${cols.map(c => `<th class="r">${c[1]}</th>`).join("")}<th class="r">全期總報酬</th><th class="r">最大回撤</th></tr></thead><tbody>${rows}</tbody>`;
+}
+for (const [id, p] of [["p-all","all"],["p-val","val"]]) document.getElementById(id).addEventListener("click", () => {
+  period = p; document.getElementById("p-all").setAttribute("aria-pressed", p === "all"); document.getElementById("p-val").setAttribute("aria-pressed", p === "val"); kpi();
+});
+kpi();
+
+// ---------------- 通用折線圖
+function lineChart(svgId, wrapId, tipId, W, H, lines, opts) {
+  const svg = document.getElementById(svgId); svg.innerHTML = "";
+  const m = {l:54, r:opts.right || 112, t:12, b:30};
+  const n = opts.dates.length;
+  const vals = lines.flatMap(l => l.values.filter(v => v != null)).concat(opts.extra || []);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  const span = hi - lo, step = opts.step(span);
+  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+  const x = i => m.l + i * (W - m.l - m.r) / Math.max(1, n - 1);
+  const y = v => m.t + (hi - v) * (H - m.t - m.b) / (hi - lo);
+  for (let v = lo; v <= hi + 1e-9; v += step) {
+    el(svg, "line", {x1:m.l, x2:W-m.r, y1:y(v), y2:y(v), stroke:"var(--grid)", "stroke-width":1});
+    el(svg, "text", {x:m.l-8, y:y(v)+4, "text-anchor":"end", "font-size":11, fill:"var(--ink-3)", "font-family":"var(--mono)"}).textContent = opts.tick(v);
+  }
+  if (opts.baseline != null && opts.baseline >= lo && opts.baseline <= hi)
+    el(svg, "line", {x1:m.l, x2:W-m.r, y1:y(opts.baseline), y2:y(opts.baseline), stroke:"var(--ink-3)", "stroke-width":1});
+  [0, Math.floor(n/3), Math.floor(2*n/3), n-1].forEach((i, k) =>
+    el(svg, "text", {x:x(i), y:H-8, "text-anchor": k===0?"start":k===3?"end":"middle", "font-size":11, fill:"var(--ink-3)", "font-family":"var(--mono)"}).textContent = opts.dates[i]);
+  const ends = [];
+  for (const l of lines) {
+    let d = "", pen = false;
+    l.values.forEach((v, i) => { if (v == null) { pen = false; return; } d += (pen ? "L" : "M") + x(i).toFixed(1) + "," + y(v).toFixed(1); pen = true; });
+    el(svg, "path", {d, fill:"none", stroke:l.color, "stroke-width":2, "stroke-linejoin":"round", ...(l.dash ? {"stroke-dasharray":"5 4"} : {})});
+    let li = l.values.length - 1; while (li > 0 && l.values[li] == null) li--;
+    if (l.endLabel) ends.push({y:y(l.values[li]), x:x(li), v:l.values[li], l});
+  }
+  ends.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i-1].y < 14) ends[i].y = ends[i-1].y + 14;
+  for (const e of ends) {
+    el(svg, "circle", {cx:e.x, cy:y(e.v), r:4, fill:e.l.color, stroke:"var(--surface)", "stroke-width":2});
+    el(svg, "text", {x:W-m.r+8, y:e.y+4, "font-size":11.5, fill:"var(--ink-2)", "font-family":"var(--mono)"}).textContent = e.l.endLabel;
+  }
+  const cross = el(svg, "line", {y1:m.t, y2:H-m.b, stroke:"var(--ink-3)", "stroke-width":1, visibility:"hidden"});
+  const dots = lines.map(l => el(svg, "circle", {r:4, fill:l.color, stroke:"var(--surface)", "stroke-width":2, visibility:"hidden"}));
+  const hit = el(svg, "rect", {x:m.l, y:m.t, width:W-m.l-m.r, height:H-m.t-m.b, fill:"transparent", style:"cursor:crosshair"});
+  const tip = document.getElementById(tipId), wrap = document.getElementById(wrapId);
+  const idx = ev => { const r = svg.getBoundingClientRect(); const px = (ev.clientX - r.left) * W / r.width; return Math.max(0, Math.min(n-1, Math.round((px - m.l) / ((W-m.l-m.r) / Math.max(1, n-1))))); };
+  hit.addEventListener("pointermove", ev => {
+    const i = idx(ev);
+    lines.forEach((l, k) => { const v = l.values[i]; dots[k].setAttribute("visibility", v == null ? "hidden" : "visible"); if (v != null) { dots[k].setAttribute("cx", x(i)); dots[k].setAttribute("cy", y(v)); } });
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+    tip.innerHTML = `<b class="num">${opts.dates[i]}</b>` + lines.map(l => `<div class="row"><span>${l.short}</span><span class="num">${l.values[i] == null ? "—" : opts.tip(l.values[i])}</span></div>`).join("") + (opts.extraTip ? opts.extraTip(i) : "");
+    tip.hidden = false;
+    const wr = wrap.getBoundingClientRect(), sr = svg.getBoundingClientRect();
+    const left = x(i) * sr.width / W + (sr.left - wr.left);
+    tip.style.left = (left + 14 + tip.offsetWidth > wr.width ? left - tip.offsetWidth - 14 : left + 14) + "px";
+  });
+  hit.addEventListener("pointerleave", () => { tip.hidden = true; cross.setAttribute("visibility", "hidden"); dots.forEach(d => d.setAttribute("visibility", "hidden")); });
+  if (opts.onClick) hit.addEventListener("click", ev => opts.onClick(idx(ev)));
+}
+
+// ---------------- 淨值
+const short = ["原設定", "最佳化", "備選 80", "基準"];
+document.getElementById("nav-legend").innerHTML = series.map((s, i) => `<span>${s.dash ? `<i style="height:0;border-top:2px dashed ${s.color}"></i>` : `<i style="background:${s.color}"></i>`}${s.label}</span>`).join("");
+lineChart("nav", "nav-wrap", "nav-tip", 1000, 340,
+  series.map((s, i) => ({values:s.nav, color:s.color, dash:s.dash, short:short[i], endLabel:`${short[i]} ${s.nav[s.nav.length-1].toFixed(2)}`})),
+  {dates:days, step:s => s > 3 ? 1 : s > 1.5 ? 0.5 : 0.25, tick:v => v.toFixed(2), tip:v => v.toFixed(3), baseline:1,
+   onClick:i => { const j = pickDays().indexOf(days[i]); if (j >= 0) show(j); document.getElementById("day-cfg").scrollIntoView({behavior:"smooth", block:"center"}); }});
+
+// ---------------- 24 日報酬
+const r24sel = document.getElementById("r24-cfg"), daySel = document.getElementById("day-cfg");
+for (const sel of [r24sel, daySel]) sel.innerHTML = D.configs.map((c, i) => `<option value="${i}">${c.label}</option>`).join("");
+r24sel.value = "2"; daySel.value = "2";
+function drawR24() {
+  const k = +r24sel.value, c = series[k];
+  const vals = days.map(d => c.r24[d] == null ? null : c.r24[d] * 100);
+  const th = days.map(d => D.th[d] == null || c.r24[d] == null ? null : D.th[d] * 100);
+  document.getElementById("r24-legend").innerHTML = `<span><i style="background:${c.color}"></i>${c.label}</span><span><i style="height:0;border-top:2px dashed var(--th)"></i>前 6 名門檻</span><span><i style="background:var(--ink-3);height:1px"></i>0%</span>`;
+  lineChart("r24", "r24-wrap", "r24-tip", 1000, 300,
+    [{values:vals, color:c.color, short:"24 天報酬"}, {values:th, color:"var(--th)", dash:true, short:"前 6 名門檻"}],
+    {dates:days, right:30, step:s => s > 60 ? 20 : 10, tick:v => v + "%", tip:v => fmt(v), baseline:0,
+     extraTip:i => vals[i] == null ? "" : `<div class="row"><span>結果</span><span>${vals[i] > th[i] ? "衝進前 6 名" : vals[i] > 0 ? "賺錢" : "虧損"}</span></div>`});
+}
+r24sel.addEventListener("change", drawR24); drawR24();
+
+// ---------------- 逐日選股
+const slider = document.getElementById("slider");
+const cfg = () => D.configs[+daySel.value];
+const pickDays = () => Object.keys(cfg().picks).sort();
+let cur = 0;
+function show(j) {
+  const pd = pickDays(); cur = Math.max(0, Math.min(pd.length - 1, j));
+  slider.min = 0; slider.max = pd.length - 1; slider.value = cur;
+  const d = pd[cur], c = cfg(), di = days.indexOf(d), next = days[di + 1];
+  document.getElementById("day-title").textContent = d;
+  const w = c.weights[d];
+  const modeTxt = w ? {weighted:"依實績配權", failsafe:"全部失準→保護", warmup:"暖機"}[w[0]] + "：" + Object.entries(w[1]).map(([k, v]) => `${k} ${Math.round(v*100)}%`).join("、") : "";
+  const r = c.r24[d];
+  document.getElementById("day-note").textContent = `淨值 ${c.nav[di].toFixed(3)}｜自主校正 ${modeTxt}｜如果這天開賽，24 天後 ${r == null ? "還看不到" : fmt(r * 100)}`;
+  const rows = c.picks[d].slice().sort((a, b) => b[3] - a[3]);
+  const f = rows.map(p => p[4]).filter(v => v != null);
+  document.getElementById("picks").innerHTML = `<thead><tr><th>角色</th><th>代號</th><th>名稱</th><th class="r">排名</th><th class="r">之後 24 天</th></tr></thead><tbody>` +
+    rows.map(p => `<tr><td><span class="pill ${p[2] === "核心" ? "core" : ""}">${p[2]}</span></td><td class="num">${p[0]}</td><td>${p[1]}</td><td class="r num">${p[3].toFixed(2)}</td><td class="r num ${p[4] == null ? "" : p[4] > 0 ? "up" : "dn"}">${p[4] == null ? "—" : fmt(p[4] * 100)}</td></tr>`).join("") +
+    (f.length ? `<tr><td colspan="4">22 檔平均</td><td class="r num">${fmt(f.reduce((a, b) => a + b, 0) / f.length * 100)}</td></tr>` : "") + "</tbody>";
+  const tr = (next && c.trades[next]) || [];
+  document.getElementById("trades-title").textContent = next ? `隔天（${next}）成交 ${tr.length} 筆` : "隔天成交";
+  document.getElementById("trades").innerHTML = tr.length ? `<thead><tr><th>方向</th><th>代號</th><th>名稱</th><th class="r">張數</th><th class="r">金額（萬）</th></tr></thead><tbody>` +
+    tr.slice().sort((a, b) => a[2].localeCompare(b[2]) || b[4] - a[4]).map(t => `<tr><td class="${t[2] === "BUY" ? "up" : "dn"}">${t[2] === "BUY" ? "買進" : "賣出"}</td><td class="num">${t[0]}</td><td>${t[1]}</td><td class="r num">${(t[3]/1000).toLocaleString()}</td><td class="r num">${Math.round(t[4]/1e4).toLocaleString()}</td></tr>`).join("") + "</tbody>"
+    : `<tbody><tr><td class="note">${next ? "沒有交易（非換股日或偏離在無交易帶內）" : "資料最後一天"}</td></tr></tbody>`;
+}
+slider.addEventListener("input", () => show(+slider.value));
+daySel.addEventListener("change", () => show(cur));
+document.getElementById("prev").addEventListener("click", () => show(cur - 1));
+document.getElementById("next").addEventListener("click", () => show(cur + 1));
+show(pickDays().length - 1);
+</script>

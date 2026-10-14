@@ -37,12 +37,14 @@ RUNS = ROOT / "logs" / "runs"          # 正式執行：開賽後的稽核證據
 DRYRUN = ROOT / "logs" / "dryrun"      # --simulate 歷史空跑：不進版控，不可與正式紀錄混用
 STATE = ROOT / "logs" / "state.json"
 
-# MVP 組合規則（research/replay.py 回測選定；Part B 正式版完成後替換）
-CORE_N, CORE_W, SAT_N, SAT_W = 10, 0.088, 12, 0.009
+# MVP 組合規則：參數讀 config/models.yaml 的 quant.strategy.portfolio（Part B 正式版完成後替換 mvp_targets）
+_PF = yaml.safe_load((ROOT / "config" / "models.yaml").read_text(encoding="utf-8"))["quant"]["strategy"]["portfolio"]
+CORE_N, CORE_W, SAT_N, SAT_W = _PF["core_n"], _PF["core_w"], _PF["sat_n"], _PF["sat_w"]
 INVEST = 0.97              # 總投入上限：委託以前收估算、實際以當日均價成交，留 3% 現金避免負現金
-KEEP_TOP = 35              # 已持有者只要還在前 35 名就續抱
-REBALANCE_EVERY = 5        # 每 5 個交易日換股
-BAND = 0.03                # 權重偏離 < 3% 不動
+KEEP_TOP = CORE_N + SAT_N + _PF["keep_buffer"]   # 已持有者在前 KEEP_TOP 名內就續抱
+REBALANCE_EVERY = _PF["rebalance_every"]
+BAND = _PF["band"]
+CASH_ON_FAILSAFE = _PF.get("cash_on_failsafe", 0.0)
 TRIM_AT = 0.095            # 單檔 > 9.5% 強制減回目標（上限 10%）
 MAX_DECISIONS = 30         # schema 上限
 FEE, TAX = 0.001425, 0.003
@@ -110,12 +112,12 @@ def market_facts(history) -> dict[str, float]:
             "ew_ret_20_pct": float(ew20 * 100)}
 
 
-def mvp_targets(signals, holdings, prev_close, nav, rebalance_day):
+def mvp_targets(signals, holdings, prev_close, nav, rebalance_day, failsafe=False):
     """回傳 (今天要交易的 {代號: 目標權重}, 不動持股的理由)。"""
     rank, adj = signals.return_rank, signals.event_adjust
     order = [t for t in sorted(rank, key=rank.get, reverse=True) if not (t in adj and adj[t].action == "veto")]
     cur_w = {t: n * prev_close[t] / nav for t, n in holdings.items()}
-    scale = INVEST / (CORE_N * CORE_W + SAT_N * SAT_W)
+    scale = INVEST / (CORE_N * CORE_W + SAT_N * SAT_W) * ((1 - CASH_ON_FAILSAFE) if failsafe else 1.0)
     trade, reasons = {}, {}
 
     if rebalance_day or not holdings:
@@ -212,7 +214,8 @@ def run_day(trade_date, state_path=STATE, use_llm=False, simulate=False, snaps=N
     nav = ctx_cash + sum(n * prev_close[t] for t, n in holdings.items())
     dsr = state.get("days_since_rebalance")
     rebalance_day = dsr is None or dsr + 1 >= REBALANCE_EVERY
-    trade, reasons = mvp_targets(signals, holdings, prev_close, nav, rebalance_day)
+    trade, reasons = mvp_targets(signals, holdings, prev_close, nav, rebalance_day,
+                                 failsafe=calibration.get("mode") == "failsafe")
     involved = sorted(set(trade) | set(holdings))
 
     ctx = DayContext(team_id=yaml.safe_load((ROOT / "config" / "settings.yaml").read_text(encoding="utf-8"))["team_id"],

@@ -21,7 +21,7 @@ from core.models import ml_rank
 from core.models.self_calibrate import calibrate
 
 CONFIG = Path(__file__).resolve().parents[2] / "config" / "models.yaml"
-METHODS = ("LightGBM", "Ridge", "純高波動", "短期反轉")
+ALL_METHODS = ("LightGBM", "Ridge", "純高波動", "短期反轉")
 
 
 def load_config(path=CONFIG) -> dict:
@@ -30,27 +30,30 @@ def load_config(path=CONFIG) -> dict:
 
 def required_days(cfg: dict | None = None) -> int:
     cfg = cfg or load_config()
-    return ml_rank.MIN_TRAIN_DATES + ml_rank.HORIZON + cfg["window"] + 2
+    return ml_rank.MIN_TRAIN_DATES + cfg.get("horizon", ml_rank.HORIZON) + cfg["window"] + 2
 
 
 def ml_scores(history: list[MarketSnapshot], cfg: dict | None = None):
     """回傳 (今天名單內的綜合分數 Series[ticker], 今天的 CalibrationLog)。歷史不足回傳 (None, None)。"""
     cfg = cfg or load_config()
-    data = ml_rank.build_dataset(history)
+    H = cfg.get("horizon", ml_rank.HORIZON)
+    data = ml_rank.build_dataset(history, horizon=H, universe_n=cfg.get("universe_n"))
     uni = data[data["in_universe"]]
     dates = sorted(uni.index.get_level_values("date").unique())
     if len(dates) < required_days(cfg):
         return None, None
     # 校正只需要最近 window 個已實現日的預測：從 t − H − window 起預測即可（與完整回測結果相同）
-    predict_from = dates[-(cfg["window"] + ml_rank.HORIZON + 1)]
-    lg, _ = ml_rank.walk_forward(data, "lgbm", predict_from=predict_from)
-    rd, _ = ml_rank.walk_forward(data, "ridge", predict_from=predict_from)
+    predict_from = dates[-(cfg["window"] + H + 1)]
+    lg, _ = ml_rank.walk_forward(data, "lgbm", horizon=H, predict_from=predict_from)
+    rd, _ = ml_rank.walk_forward(data, "ridge", horizon=H, predict_from=predict_from)
     if lg.empty:
         return None, None
     # 四種方法對齊同一組日期（與回測相同）：只用模型有預測的日期
-    preds = {"LightGBM": lg, "Ridge": rd, "純高波動": uni["rv_20_raw"].loc[lg.index], "短期反轉": -uni["ret_5"].loc[lg.index]}
-    combined, logs = calibrate(preds, uni["fwd"], failsafe=cfg["failsafe"], vol_key="純高波動",
-                               window=cfg["window"], horizon=ml_rank.HORIZON, metric="ic")
+    every = {"LightGBM": lg, "Ridge": rd, "純高波動": uni["rv_20_raw"].loc[lg.index], "短期反轉": -uni["ret_5"].loc[lg.index]}
+    preds = {m: every[m] for m in cfg.get("methods", ALL_METHODS)}
+    vol_key = "純高波動" if "純高波動" in preds else next(iter(preds))
+    combined, logs = calibrate(preds, uni["fwd"], failsafe=cfg["failsafe"], vol_key=vol_key,
+                               window=cfg["window"], horizon=H, metric="ic")
     today = dates[-1]
     return combined.xs(today, level="date"), logs[-1]
 

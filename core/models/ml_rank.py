@@ -82,7 +82,7 @@ def revenue_features(history: list[MarketSnapshot], dates, tickers) -> dict[str,
     return out
 
 
-def build_dataset(history: list[MarketSnapshot], horizon: int = HORIZON) -> pd.DataFrame:
+def build_dataset(history: list[MarketSnapshot], horizon: int = HORIZON, universe_n: int | None = None) -> pd.DataFrame:
     """長表：(date, ticker) × [特徵..., rv_20_raw, fwd, in_universe]。fwd 只供訓練與評估。"""
     p = snapshot_panels(history)
     close, vwap, turnover, inst = p["close"], p["vwap"], p["turnover"], p["inst"].reindex_like(p["close"])
@@ -109,7 +109,7 @@ def build_dataset(history: list[MarketSnapshot], horizon: int = HORIZON) -> pd.D
                       "vol_rank": vol_rank.stack(future_stack=True)}, axis=1)
     long.index.names = ["date", "ticker"]
     long = long[long["rv_20_raw"].notna()]
-    long["in_universe"] = long["vol_rank"] <= UNIVERSE_N
+    long["in_universe"] = long["vol_rank"] <= (universe_n or UNIVERSE_N)
     return long
 
 
