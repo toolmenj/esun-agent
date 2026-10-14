@@ -37,7 +37,9 @@ def rank_today(history: list[MarketSnapshot]) -> tuple[dict[str, float], dict]:
     """回傳 (排名, 診斷)。歷史足夠用機器學習＋自主校正，否則退回五因子。"""
     score, calib = strategy.ml_scores(history)
     if score is not None:
-        return strategy.to_rank(score), {"method": "ml_self_calibrated", **asdict(calib)}
+        cfg = strategy.load_config()
+        return strategy.to_rank(score), {"method": "ml_self_calibrated", "failsafe": cfg["failsafe"],
+                                          "methods": list(cfg["methods"]), **asdict(calib)}
     params = load_params()
     rank = m2_rank.rank_returns(build_features(history, params), params)
     return rank, {"method": "five_factor_fallback", "reason": f"歷史不足 {strategy.required_days()} 個交易日"}

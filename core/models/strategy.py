@@ -2,8 +2,9 @@
 
 每個交易日收盤後（由 core/models/signals.build_signals 呼叫）：
 1. 建特徵與標籤（core/models/ml_rank.py），每天取近 20 日波動最高的 50 檔
-2. 四種方法影子預測：LightGBM、Ridge、純高波動、短期反轉（近 5 日跌多者）
-3. 自主校正（core/models/self_calibrate.py）：依最近 20 個已實現日的 IC 配權，全部失準時等權
+2. 多種方法影子預測（config 的 methods；可選 LightGBM、Ridge、純高波動、短期反轉）
+3. 自主校正（core/models/self_calibrate.py）：依最近 window 個已實現日的 IC 配權，全部失準時依 failsafe 處理
+   （2026-10-14 一個月最佳化選定：LightGBM＋Ridge＋純高波動、window 20、failsafe pure_vol）
 4. 今天的綜合分數 → 名單內百分位 → SignalSet.return_rank（名單外的標的不給值）
 
 參數在 config/models.yaml 的 quant.strategy，10/25 凍結。
@@ -48,7 +49,7 @@ def ml_scores(history: list[MarketSnapshot], cfg: dict | None = None):
     rd, _ = ml_rank.walk_forward(data, "ridge", horizon=H, predict_from=predict_from)
     if lg.empty:
         return None, None
-    # 四種方法對齊同一組日期（與回測相同）：只用模型有預測的日期
+    # 各方法對齊同一組日期（與回測相同）：只用模型有預測的日期
     every = {"LightGBM": lg, "Ridge": rd, "純高波動": uni["rv_20_raw"].loc[lg.index], "短期反轉": -uni["ret_5"].loc[lg.index]}
     preds = {m: every[m] for m in cfg.get("methods", ALL_METHODS)}
     vol_key = "純高波動" if "純高波動" in preds else next(iter(preds))

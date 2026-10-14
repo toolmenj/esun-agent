@@ -34,7 +34,7 @@ posture 是承諾不是敘述：宣告 increase/hold/reduce 必須與委託加�
 - counter_evidence：與研判方向相反的市場訊號，沒有就填 null。
 - confidence：0 到 1，對 regime 研判的信心。
 - 有 calibration（自主校正紀錄）時，logic 要用一句話交代今天各模型的權重與原因
-  （例如「動能模型近 20 日預測力為負，權重轉向短期反轉」）；mode 為 failsafe 時要說明已改採等權保守配置。
+  （例如「動能模型近 20 日預測力為負，權重轉向短期反轉」）；mode 為 failsafe 時要說明已啟動失效保護（calibration.failsafe：pure_vol＝退回以波動度選股、equal＝各模型等權）。
 
 ## 版本
-- v1.1（2026-10-13）加入機器學習排序與自主校正的說明。v1.0 初版。提示詞是程式碼的一部分（撰寫指南⑦），改動即改版，必須換新的 code_version
+- v1.2（2026-10-14）失效保護改依 calibration.failsafe 說明。v1.1（2026-10-13）加入機器學習排序與自主校正的說明。v1.0 初版。提示詞是程式碼的一部分（撰寫指南⑦），改動即改版，必須換新的 code_version

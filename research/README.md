@@ -4,7 +4,9 @@
 
 ```bash
 python research/fetch_history.py --start 2024-10-01 --end 2026-10-13 --revenue-from 2023-10   # 資料到 data/research/（不進 git）
-python research/ml_backtest.py          # 四法 + 自主校正的預測力與淨值 → results/ml_backtest.md
+python research/ml_backtest.py          # 多法 + 自主校正的預測力與淨值 → results/ml_backtest.md
+python research/optimize.py stage1|stage2|stage3   # 一個月最佳化 → results/optimize.md
+python research/make_compare_page.py    # 各設定比較網站 → results/compare/compare.html
 python research/replay.py               # 正式策略逐日回放 → results/replay/（--strategy five_factor 為舊版）
 python research/make_replay_page.py     # 回放互動頁 → results/replay/replay.html
 python research/backtest_factors.py     # 舊：五因子權重比較
@@ -35,8 +37,8 @@ python research/momentum_variants.py    # 舊：價格動能定義比較
 | 選股範圍 | 每天近 20 日波動前 50 名 | 隊長 |
 | 標籤 | 隔天均價買進、持有 5 日的報酬（比賽以均價成交） | 隊長 |
 | 模型 | LightGBM 與 Ridge，每 5 天以已實現資料重訓 | 隊長 |
-| 自主校正 | 四法（LightGBM、Ridge、純高波動、短期反轉）依最近 20 日 IC 配權 | 隊長定規則；第四法依回測加入 |
-| 失效保護 | 全部失準時等權 | 隊長「要賺錢」→ 依回測報酬選（優於退回純高波動） |
+| 自主校正 | 三法（LightGBM、Ridge、純高波動）依最近 20 日 IC 配權 | 隊長定規則；2026-10-14 一個月最佳化拿掉短期反轉 |
+| 失效保護 | 全部失準時退回純高波動 | 一個月最佳化選定，隊長採用（見 results/optimize.md） |
 | 換股 | 每 5 天換、續抱前 35 名、無交易帶 3% | 依回測（每 10/20 天換整體報酬較低） |
 
 ### 3. 回測結果（滾動訓練，不偷看未來；扣手續費與證交稅；不含 LLM 否決）
