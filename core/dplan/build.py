@@ -223,7 +223,8 @@ def build_dplan(ctx: DayContext) -> dict:
     stance = {"increase": "aggressive", "reduce": "defensive", "hold": "neutral"}[intent]
     cal_line = ""
     if cal.get("method") == "ml_self_calibrated":
-        mode = {"weighted": "依各模型近 20 日實際預測力配權", "failsafe": "各模型近 20 日皆失準，改採等權保守配置",
+        fs = {"pure_vol": "退回以波動度選股的預設規則", "equal": "改採各模型等權"}.get(cal.get("failsafe"), "啟動失效保護")
+        mode = {"weighted": "依各模型近 20 日實際預測力配權", "failsafe": f"各模型近 20 日皆失準，{fs}",
                 "warmup": "實績累積中，暫以等權起步"}.get(cal.get("mode"), cal.get("mode"))
         cal_line = f"Agent 自主校正：{mode}（{wtxt}）。"
     market_view = {
@@ -233,7 +234,7 @@ def build_dplan(ctx: DayContext) -> dict:
                   f"預估委託後現金 {est_cash:.1%}。")[:1000],
         "regime": regime, "stance": stance,
         "posture": {"net_exposure_intent": intent, "target_cash_pct_range": [lo, hi]},
-        "counter_evidence": "高波動標的回檔時淨值波動放大；若各模型持續失準，Agent 將自動改採等權配置" if regime != "risk_off" else
+        "counter_evidence": "高波動標的回檔時淨值波動放大；若各模型持續失準，Agent 將自動啟動失效保護" if regime != "risk_off" else
                             "市場轉弱，但本 ETF 主題為高動能成長，維持持股並由自主校正調整模型權重",
         "confidence": 0.6,
     }

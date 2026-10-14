@@ -48,16 +48,18 @@ python tools/gen_prospectus.py             # 產出 logs/prospectus/submission.d
 入口 `core/models/signals.build_signals`，策略 `core/models/strategy.py`，研究與回測見 `research/README.md`。
 
 1. 每天取近 20 日波動最高的 50 檔（高波動是範圍，不是加分項）
-2. 四種方法影子預測「隔天均價買進、持有 5 日」的報酬：LightGBM、Ridge（皆以五因子的多種版本為特徵，
-   每 5 天以已實現資料重訓）、純高波動、短期反轉
-3. **自主校正**：依各方法最近 20 個已實現日的預測力（IC）自動配權，全部失準時等權；
+2. 三種方法影子預測「隔天均價買進、持有 5 日」的報酬：LightGBM、Ridge（皆以五因子的多種版本為特徵，
+   每 5 天以已實現資料重訓）、純高波動
+3. **自主校正**：依各方法最近 20 個已實現日的預測力（IC）自動配權，全部失準時退回純高波動；
    每日紀錄寫入 `calibration.json`，由 LLM 在 market_view 交代權重變化。開賽期間人不介入
 4. 綜合分數轉為名單內百分位 → `SignalSet.return_rank`
 5. LLM 讀重大訊息、月營收公告等公開資訊，對候選股產出 `EventAdjustment`
    （veto 乘數 0、downweight 乘數介於 0–1），每一筆都必須附原始證據，沒有證據直接拋錯
 6. 組合建構把目標權重乘上 `event_adjust` 的乘數，否決即剔除
 
-回測（2025/5–2026/10，扣費稅、價格還原除權息）：+411%，150 檔等權 +187%；任意 24 日報酬中位數 +12.5%。
+回測（2025/5–2026/10，扣費稅、價格還原除權息）：+459%，150 檔等權 +187%；任意 24 日報酬中位數 +13.8%、
+正報酬機率 87%、衝進前 6 名（勝過隨機隊伍前 4%）機率 46%。參數由一個月最佳化選定（`research/results/optimize.md`），
+各設定比較見 `research/results/compare/compare.html`。
 最近 4.5 個月（2026/5–10）−6.7%、基準 +11.8%，詳見 `research/README.md`。
 
 資料契約定義在 `core/contracts.py`，樣本在 `tests/fixtures/`。
