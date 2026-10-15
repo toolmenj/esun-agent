@@ -31,6 +31,7 @@ from core.dplan.build import DayContext, build_dplan, official_shares, prev_nav 
 from core.dplan.validator import REJECT, WARN, is_submittable, validate  # noqa: E402
 from core.models.ml_rank import snapshot_panels  # noqa: E402
 from core.models.signals import build_signals  # noqa: E402
+from core.portfolio import active_share as AS  # noqa: E402
 
 SCHEMA = ROOT / "docs" / "official" / "D-Plan.schema.json"
 RUNS = ROOT / "logs" / "runs"          # 正式執行：開賽後的稽核證據
@@ -162,6 +163,27 @@ def mvp_targets(signals, holdings, prev_close, nav, rebalance_day, failsafe=Fals
     return {t: trade[t] for t in kept}, reasons
 
 
+def active_share_guard(trade, holdings, prev_close, nav, signals, out_dir):
+    """下單前檢查 Active Share（辦法五(十三)，連續 2 日 < 20% 取消資格）；低於 25% 自動換股。
+    以「委託後」的權重檢查：有交易的用目標權重，不動的用目前權重。結果寫入 out_dir/active_share.json。"""
+    after = {t: n * prev_close[t] / nav for t, n in holdings.items() if t not in trade}
+    after.update({t: w for t, w in trade.items() if w > 0})
+    report = {}
+    try:
+        bench = AS.fetch_benchmarks()
+        ranked = sorted(signals.return_rank, key=signals.return_rank.get, reverse=True)
+        fixed, swaps, result = AS.enforce(after, ranked, bench)
+        report = {**result, "swaps": swaps, "swapped_out": [o for o, _ in swaps],
+                  "benchmark_dates": sorted({b["as_of"] for b in bench.values() if b.get("as_of")})}
+        for out, inn in swaps:
+            trade[out] = 0.0                                  # 換出：出清
+            trade[inn] = fixed[inn]                           # 換入：沿用原權重
+    except Exception as exc:                                   # 抓不到 benchmark 不擋下單，但要留紀錄並告警
+        report = {"min": None, "worst_etf": None, "swaps": [], "error": repr(exc)}
+    (out_dir / "active_share.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+    return trade, report
+
+
 def simulate_fills(state, plan, snap):
     """以 T 日成交均價模擬成交（比賽規則）。無成交價的委託當日不成交。"""
     cash, holdings = state["cash"], dict(state["holdings"])
@@ -216,6 +238,9 @@ def run_day(trade_date, state_path=STATE, use_llm=False, simulate=False, snaps=N
     rebalance_day = dsr is None or dsr + 1 >= REBALANCE_EVERY
     trade, reasons = mvp_targets(signals, holdings, prev_close, nav, rebalance_day,
                                  failsafe=calibration.get("mode") == "failsafe")
+    trade, as_report = active_share_guard(trade, holdings, prev_close, nav, signals, out_dir)
+    for t in as_report.get("swapped_out", []):
+        reasons.pop(t, None)
     involved = sorted(set(trade) | set(holdings))
 
     ctx = DayContext(team_id=yaml.safe_load((ROOT / "config" / "settings.yaml").read_text(encoding="utf-8"))["team_id"],
@@ -238,7 +263,8 @@ def run_day(trade_date, state_path=STATE, use_llm=False, simulate=False, snaps=N
     result = {"trade_date": trade_date, "as_of": as_of, "submittable": ok, "rebalance_day": rebalance_day,
               "decisions": len(plan["decisions"]), "orders": len(plan["orders"]), "no_trade": len(plan["no_trade_decisions"]),
               "findings": [f"{f.level}[{f.code}] {f.message}" for f in findings if f.level in (REJECT, WARN)],
-              "calibration": {k: calibration.get(k) for k in ("method", "mode", "weights")}}
+              "calibration": {k: calibration.get(k) for k in ("method", "mode", "weights")},
+              "active_share": {k: as_report.get(k) for k in ("min", "worst_etf", "swaps", "error")}}
     if simulate:
         snap = next((s for s in snaps if s.date == trade_date), None)
         if snap is None:
