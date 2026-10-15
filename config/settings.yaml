@@ -7,6 +7,8 @@ contest:
 api:
   base_url: "https://esun-ai-challenge.tw/api"
   holdings_endpoint: "/portfolio/holdings/"
+  auth_scheme: "Bearer"             # TODO: 認證方式待主辦方回覆（代辦.md 待確認第 6 題），header 為 Authorization: <scheme> <ESUN_API_TOKEN>
+  timeout: 20                       # 秒；失敗即走保守持股（core/ledger/settlement.py）
 paths:
   runs: logs/runs
   official_docs: docs/official

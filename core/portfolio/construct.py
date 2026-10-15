@@ -1,6 +1,166 @@
-"""目標權重建構：核心 8-10 檔 + 衛星 12-14 檔，參數見 rules/risk_limits.yaml
+"""正式組合建構：換股日的目標組合，以及每日從訊號到「今天要交易的目標權重」的完整流程。
+
+    plan_trades() = target_weights()（換股日）→ rebalance.apply_rebalance()（帶寬、強制減碼、補足檔數、30 筆上限）
+                    → 主題產業占比 → Active Share → 合規預檢
+
+參數一律讀 config/models.yaml 的 quant.strategy.portfolio（與 C 回測選定的版本同一份），
+單檔上限讀 rules/compliance.yaml，強制減碼門檻讀 rules/risk_limits.yaml。
+取代 tools/run_day.py 的 mvp_targets()；同樣輸入下結果與 MVP 相同。
 """
 
-def target_weights(date, signals):
-    raise NotImplementedError
+from dataclasses import dataclass, field
+from pathlib import Path
 
+import yaml
+
+from core.contracts import SignalSet, TargetWeights
+from core.portfolio import active_share as AS
+from core.portfolio import theme
+
+ROOT = Path(__file__).resolve().parents[2]
+INVEST = 0.97              # 總投入上限：委託以前收估算、實際以當日均價成交，留 3% 現金避免負現金
+MAX_DECISIONS = 30         # D-Plan schema 上限
+
+
+@dataclass(frozen=True)
+class Params:
+    core_n: int
+    core_w: float
+    sat_n: int
+    sat_w: float
+    rebalance_every: int
+    keep_buffer: int
+    band: float
+    cash_on_failsafe: float
+    trim_at: float                        # 單檔超過即強制減回目標（上限 10% 前的緩衝）
+    min_count: int
+    max_count: int
+    max_weight: float
+    max_weight_exceptions: dict = field(default_factory=dict)
+
+    @property
+    def keep_top(self) -> int:            # 已持有者在前 keep_top 名內就續抱
+        return self.core_n + self.sat_n + self.keep_buffer
+
+    def cap(self, ticker: str) -> float:
+        return self.max_weight_exceptions.get(ticker, self.max_weight)
+
+    def scale(self, failsafe: bool) -> float:
+        s = INVEST / (self.core_n * self.core_w + self.sat_n * self.sat_w)
+        return s * ((1 - self.cash_on_failsafe) if failsafe else 1.0)
+
+
+def _yaml(rel):
+    return yaml.safe_load((ROOT / rel).read_text(encoding="utf-8"))
+
+
+def load_params() -> Params:
+    pf = _yaml("config/models.yaml")["quant"]["strategy"]["portfolio"]
+    comp = _yaml("rules/compliance.yaml")
+    risk = _yaml("rules/risk_limits.yaml")
+    return Params(core_n=pf["core_n"], core_w=pf["core_w"], sat_n=pf["sat_n"], sat_w=pf["sat_w"],
+                  rebalance_every=pf["rebalance_every"], keep_buffer=pf["keep_buffer"], band=pf["band"],
+                  cash_on_failsafe=pf.get("cash_on_failsafe", 0.0),
+                  trim_at=risk["rebalance"]["tier1_forced_trim"]["trigger_weight"],
+                  min_count=comp["holdings"]["min_count"], max_count=comp["holdings"]["max_count"],
+                  max_weight=comp["weights"]["default_max"],
+                  max_weight_exceptions={str(k): v for k, v in comp["weights"]["exceptions"].items()})
+
+
+def ranked(signals: SignalSet) -> list[str]:
+    """排名由高到低，剔除事件否決（veto）。"""
+    rank, adj = signals.return_rank, signals.event_adjust
+    return [t for t in sorted(rank, key=rank.get, reverse=True) if not (t in adj and adj[t].action == "veto")]
+
+
+def target_weights(signals: SignalSet, holdings: dict[str, int], params: Params, failsafe: bool = False) -> TargetWeights:
+    """換股日的目標組合：核心 core_n 檔 × core_w、衛星 sat_n 檔 × sat_w，等比例放大到總投入 INVEST。
+    已持有且仍在前 keep_top 名者優先保留（降低換手）；事件降權（downweight）乘上 multiplier。"""
+    order = ranked(signals)
+    scale = params.scale(failsafe)
+    n = params.core_n + params.sat_n
+    keep = [t for t in order[:params.keep_top] if t in holdings]
+    chosen = sorted((keep + [t for t in order if t not in keep])[:n], key=order.index)
+    weights, why = {}, {}
+    for i, t in enumerate(chosen):
+        w = (params.core_w if i < params.core_n else params.sat_w) * scale
+        why[t] = "core" if i < params.core_n else "satellite"
+        adj = signals.event_adjust.get(t)
+        if adj and adj.action == "downweight":
+            w *= adj.multiplier
+            why[t] += f"；事件降權 ×{adj.multiplier}"
+        weights[t] = min(w, params.cap(t))
+    return TargetWeights(date=signals.date, weights=weights, rationale=why)
+
+
+def after_weights(trade: dict[str, float], holdings: dict[str, int], prev_close: dict[str, float], nav: float) -> dict[str, float]:
+    """委託後（假設全數成交）的權重：有交易的用目標權重，不動的用目前權重。"""
+    after = {t: n * prev_close[t] / nav for t, n in holdings.items() if t not in trade}
+    after.update({t: w for t, w in trade.items() if w > 0})
+    return after
+
+
+def theme_guard(trade, holdings, prev_close, nav, signals):
+    """主題產業占比（撰寫指南 #5）：委託後科技類占比低於下限就把排名最後的非科技股換成科技股。"""
+    after = after_weights(trade, holdings, prev_close, nav)
+    before = theme.tech_share(after)
+    fixed, swaps, share = theme.enforce_min_tech(after, ranked(signals))
+    for out, inn in swaps:
+        trade[out] = 0.0
+        trade[inn] = fixed[inn]
+    return trade, {"before": round(before, 4), "after": round(share, 4), "min": theme.MIN_TECH, "swaps": swaps}
+
+
+def active_share_guard(trade, holdings, prev_close, nav, signals, benchmarks=None):
+    """Active Share（辦法五(十三)，連續 2 日 < 20% 取消資格）；低於 25% 自動換股。
+    抓不到 benchmark 不擋下單，但回報 error 供告警。"""
+    after = after_weights(trade, holdings, prev_close, nav)
+    try:
+        bench = AS.fetch_benchmarks() if benchmarks is None else benchmarks
+        fixed, swaps, result = AS.enforce(after, ranked(signals), bench)
+        report = {**result, "swaps": swaps, "swapped_out": [o for o, _ in swaps],
+                  "benchmark_dates": sorted({b["as_of"] for b in bench.values() if b.get("as_of")})}
+        for out, inn in swaps:
+            trade[out] = 0.0
+            trade[inn] = fixed[inn]
+    except Exception as exc:
+        report = {"min": None, "worst_etf": None, "swaps": [], "swapped_out": [], "error": repr(exc)}
+    return trade, report
+
+
+def precheck(trade, holdings, prev_close, nav, params: Params) -> list[str]:
+    """合規預檢（以前收、全數成交估算）：檔數 20–30、單檔上限、現金 0–25%。回傳違規說明，空 list 表示通過。"""
+    after = after_weights(trade, holdings, prev_close, nav)
+    out = []
+    if not params.min_count <= len(after) <= params.max_count:
+        out.append(f"委託後持股 {len(after)} 檔，不在 {params.min_count}–{params.max_count} 檔")
+    for t, w in sorted(after.items()):
+        if w > params.cap(t) + 1e-9:
+            out.append(f"{t} 委託後權重 {w:.2%} 超過上限 {params.cap(t):.0%}")
+    cash = 1 - sum(after.values())
+    if not 0 <= cash <= 0.25:
+        out.append(f"委託後現金估 {cash:.2%}，不在 0–25%")
+    return out
+
+
+@dataclass
+class TradePlan:
+    trade: dict[str, float]               # 今天要交易的 {代號: 目標權重}（0 = 出清）
+    reasons: dict[str, str]               # 不動持股的理由（in_band / top_ranked / watch）
+    target: TargetWeights | None          # 換股日的目標組合（非換股日為 None）
+    theme: dict
+    active_share: dict
+    precheck: list[str]
+
+
+def plan_trades(signals: SignalSet, holdings: dict[str, int], prev_close: dict[str, float], nav: float,
+                rebalance_day: bool, failsafe: bool = False, params: Params | None = None, benchmarks=None) -> TradePlan:
+    from core.portfolio.rebalance import apply_rebalance
+    params = params or load_params()
+    target = target_weights(signals, holdings, params, failsafe) if (rebalance_day or not holdings) else None
+    trade, reasons = apply_rebalance(signals, holdings, prev_close, nav, target, params, failsafe)
+    trade, theme_report = theme_guard(trade, holdings, prev_close, nav, signals)
+    trade, as_report = active_share_guard(trade, holdings, prev_close, nav, signals, benchmarks)
+    for t in as_report.get("swapped_out", []) + [o for o, _ in theme_report["swaps"]]:
+        reasons.pop(t, None)
+    return TradePlan(trade, reasons, target, theme_report, as_report, precheck(trade, holdings, prev_close, nav, params))
