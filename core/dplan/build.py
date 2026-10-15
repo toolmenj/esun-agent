@@ -39,6 +39,7 @@ class DayContext:
     event_adjust: dict[str, EventAdjustment] = field(default_factory=dict)
     market: dict[str, float] = field(default_factory=dict)       # 市場級事實（150 檔漲跌家數、等權漲跌）
     calibration: dict = field(default_factory=dict)
+    theme_note: str = ""                                          # 主題一致性說明（科技類占比），寫進 market_view
     model_version: str = "claude-opus-5"
     code_version: str = "git:unknown"
     run_started_at: str = ""
@@ -231,7 +232,7 @@ def build_dplan(ctx: DayContext) -> dict:
         "basis_refs": [obs_market],
         "logic": (f"150 檔等權近 20 日 {m.get('ew_ret_20_pct', 0):+.1f}%、前日 {m.get('ew_chg_pct', 0):+.2f}%，研判市場 {regime}。{cal_line}"
                   f"本 ETF 主動承擔較高波動以追求淨值成長，今日委託淨{'買' if net >= 0 else '賣'}約 {abs(net) / nav:.1%} 淨值，"
-                  f"預估委託後現金 {est_cash:.1%}。")[:1000],
+                  f"預估委託後現金 {est_cash:.1%}。{ctx.theme_note}")[:1000],
         "regime": regime, "stance": stance,
         "posture": {"net_exposure_intent": intent, "target_cash_pct_range": [lo, hi]},
         "counter_evidence": "高波動標的回檔時淨值波動放大；若各模型持續失準，Agent 將自動啟動失效保護" if regime != "risk_off" else

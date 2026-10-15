@@ -32,6 +32,7 @@ from core.dplan.validator import REJECT, WARN, is_submittable, validate  # noqa:
 from core.models.ml_rank import snapshot_panels  # noqa: E402
 from core.models.signals import build_signals  # noqa: E402
 from core.portfolio import active_share as AS  # noqa: E402
+from core.portfolio import theme  # noqa: E402
 
 SCHEMA = ROOT / "docs" / "official" / "D-Plan.schema.json"
 RUNS = ROOT / "logs" / "runs"          # 正式執行：開賽後的稽核證據
@@ -163,11 +164,30 @@ def mvp_targets(signals, holdings, prev_close, nav, rebalance_day, failsafe=Fals
     return {t: trade[t] for t in kept}, reasons
 
 
+def _after_weights(trade, holdings, prev_close, nav):
+    after = {t: n * prev_close[t] / nav for t, n in holdings.items() if t not in trade}
+    after.update({t: w for t, w in trade.items() if w > 0})
+    return after
+
+
+def theme_guard(trade, holdings, prev_close, nav, signals, out_dir):
+    """主題產業占比（撰寫指南 #5）：委託後科技類占比低於下限就把排名最後的非科技股換成科技股。"""
+    after = _after_weights(trade, holdings, prev_close, nav)
+    ranked = sorted(signals.return_rank, key=signals.return_rank.get, reverse=True)
+    before = theme.tech_share(after)
+    fixed, swaps, share = theme.enforce_min_tech(after, ranked)
+    for out, inn in swaps:
+        trade[out] = 0.0
+        trade[inn] = fixed[inn]
+    report = {"before": round(before, 4), "after": round(share, 4), "min": theme.MIN_TECH, "swaps": swaps}
+    (out_dir / "theme.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+    return trade, report
+
+
 def active_share_guard(trade, holdings, prev_close, nav, signals, out_dir):
     """下單前檢查 Active Share（辦法五(十三)，連續 2 日 < 20% 取消資格）；低於 25% 自動換股。
     以「委託後」的權重檢查：有交易的用目標權重，不動的用目前權重。結果寫入 out_dir/active_share.json。"""
-    after = {t: n * prev_close[t] / nav for t, n in holdings.items() if t not in trade}
-    after.update({t: w for t, w in trade.items() if w > 0})
+    after = _after_weights(trade, holdings, prev_close, nav)
     report = {}
     try:
         bench = AS.fetch_benchmarks()
@@ -238,8 +258,9 @@ def run_day(trade_date, state_path=STATE, use_llm=False, simulate=False, snaps=N
     rebalance_day = dsr is None or dsr + 1 >= REBALANCE_EVERY
     trade, reasons = mvp_targets(signals, holdings, prev_close, nav, rebalance_day,
                                  failsafe=calibration.get("mode") == "failsafe")
+    trade, theme_report = theme_guard(trade, holdings, prev_close, nav, signals, out_dir)
     trade, as_report = active_share_guard(trade, holdings, prev_close, nav, signals, out_dir)
-    for t in as_report.get("swapped_out", []):
+    for t in as_report.get("swapped_out", []) + [o for o, _ in theme_report["swaps"]]:
         reasons.pop(t, None)
     involved = sorted(set(trade) | set(holdings))
 
@@ -248,6 +269,7 @@ def run_day(trade_date, state_path=STATE, use_llm=False, simulate=False, snaps=N
                      market_of=market_of, trade_targets=trade, rank=signals.return_rank,
                      facts=stock_facts(history, involved), hold_reasons=reasons, event_adjust=signals.event_adjust,
                      market=market_facts(history), calibration=calibration,
+                     theme_note=f"委託後持股中科技類（電子 8 產業）權重占 {theme_report['after']:.0%}，符合說明書「以科技成長股為主」。",
                      model_version=yaml.safe_load((ROOT / "config" / "models.yaml").read_text(encoding="utf-8"))["llm"]["model"],
                      code_version=code_version(), run_started_at=started)
     ctx.run_completed_at = now_ts()
@@ -264,7 +286,8 @@ def run_day(trade_date, state_path=STATE, use_llm=False, simulate=False, snaps=N
               "decisions": len(plan["decisions"]), "orders": len(plan["orders"]), "no_trade": len(plan["no_trade_decisions"]),
               "findings": [f"{f.level}[{f.code}] {f.message}" for f in findings if f.level in (REJECT, WARN)],
               "calibration": {k: calibration.get(k) for k in ("method", "mode", "weights")},
-              "active_share": {k: as_report.get(k) for k in ("min", "worst_etf", "swaps", "error")}}
+              "active_share": {k: as_report.get(k) for k in ("min", "worst_etf", "swaps", "error")},
+              "tech_share": theme_report["after"]}
     if simulate:
         snap = next((s for s in snaps if s.date == trade_date), None)
         if snap is None:
