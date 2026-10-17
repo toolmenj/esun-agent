@@ -147,7 +147,7 @@ def to_news_item(it: dict, fetched_at: str) -> NewsItem:
         authority="mops",
         published_at=f"{it['date']}T{it['time']}+08:00",
         fetched_at=fetched_at,
-        body=(head + "\n" + it["body"]).strip(),
+        body=(head + "\n" + it["body"].replace("\r\n", "\n")).strip(),
         tickers=[it["ticker"]],
     )
 
