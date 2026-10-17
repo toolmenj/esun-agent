@@ -12,11 +12,14 @@ UA = {"User-Agent": "Mozilla/5.0"}
 PAUSE = 2.5
 
 
-def _request(method, url, *, data=None, timeout=30):
+def _request(method, url, *, data=None, timeout=30, missing_ok=False):
     last = None
     for attempt in range(3):
         try:
             r = requests.request(method, url, data=data, headers=UA, timeout=timeout)
+            if missing_ok and r.status_code == 404:
+                time.sleep(PAUSE)
+                return None
             r.raise_for_status()
             time.sleep(PAUSE)
             return r
@@ -37,6 +40,21 @@ def post_text(url, data):
     r = _request("POST", url, data=data, timeout=60)
     r.encoding = "utf-8"
     return r.text
+
+
+def get_bytes(url):
+    """取原始位元組（MOPS 月營收頁是 Big5）；404 表示該頁不存在，回傳 None。"""
+    r = _request("GET", url, timeout=60, missing_ok=True)
+    return None if r is None else r.content
+
+
+def num(s):
+    """'1,234.5' → 1234.5；'--'、空白（當日無成交）→ None。"""
+    s = str(s).replace(",", "").strip()
+    try:
+        return float(s)
+    except ValueError:
+        return None
 
 
 def now_ts():
