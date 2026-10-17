@@ -1,16 +1,86 @@
-"""櫃買中心：上櫃個股價量、櫃買指數、處置股。authority='tpex'（與 twse 是兩套代碼，不可混用）
+"""櫃買中心：上櫃個股日行情、三大法人、除權除息、處置股。authority='tpex'（與 twse 是兩套代碼，不可混用）
+
+舊端點 stk_quote_result.php 會忽略日期參數，不可用；一律走 /www/zh-tw/ 的新端點。
 """
 
 import re
 from datetime import date
 
-from core.data.http import get_json, roc_date
+from core.data.http import get_json, num, roc_date
 
+OTC = "https://www.tpex.org.tw/www/zh-tw/afterTrading/otc?date={slash}&type=EW&response=json"
+INSTI = "https://www.tpex.org.tw/www/zh-tw/insti/dailyTrade?type=Daily&sect=EW&date={slash}&response=json"
+EXDAILYQ = "https://www.tpex.org.tw/www/zh-tw/bulletin/exDailyQ?startDate={start}&endDate={end}&response=json"
 DISPOSAL = "https://www.tpex.org.tw/www/zh-tw/bulletin/disposal?startDate={start}&endDate={end}&response=json"
 
 
-def fetch_otc_day(date):
-    raise NotImplementedError
+def _slash(d: date) -> str:
+    return f"{d:%Y/%m/%d}"
+
+
+def _table(payload: dict, what: str) -> dict:
+    tables = payload.get("tables") or []
+    if not tables:
+        raise RuntimeError(f"TPEx {what} 回應沒有資料表（可能改版或被擋）")
+    return tables[0]
+
+
+# ---------------------------------------------------------------- 日行情、三大法人
+
+
+def parse_quotes(payload: dict, tickers) -> dict:
+    t = _table(payload, "日行情")
+    f = [x.strip() for x in t["fields"]]
+    out = {}
+    for row in t["data"]:
+        if row[0] in tickers:
+            r = dict(zip(f, row))
+            out[row[0]] = {"open": num(r["開盤"]), "high": num(r["最高"]), "low": num(r["最低"]),
+                           "close": num(r["收盤"]), "volume": num(r["成交股數"]),
+                           "turnover": num(r["成交金額(元)"]), "market": "tpex"}
+    return out
+
+
+def parse_institutional(payload: dict, tickers) -> dict:
+    """三大法人買賣超股數合計（最後一欄）。"""
+    t = _table(payload, "三大法人")
+    if "三大法人買賣超" not in t["fields"][-1]:
+        raise RuntimeError(f"TPEx 三大法人最後一欄不是買賣超合計：{t['fields'][-1]}")
+    return {row[0]: num(row[-1]) for row in t["data"] if row[0] in tickers}
+
+
+def _dated(payload: dict, d: date, what: str) -> dict:
+    """回應帶的日期必須是查詢日，避免拿到別天的資料。"""
+    if payload.get("date") and payload["date"] != f"{d:%Y%m%d}":
+        raise RuntimeError(f"TPEx {what} 回應日期 {payload['date']} 不是查詢日 {d}")
+    return payload
+
+
+def fetch_quotes(d: date, tickers) -> dict:
+    return parse_quotes(_dated(get_json(OTC.format(slash=_slash(d))), d, "日行情"), tickers)
+
+
+def fetch_institutional(d: date, tickers) -> dict:
+    return parse_institutional(_dated(get_json(INSTI.format(slash=_slash(d))), d, "三大法人"), tickers)
+
+
+# ---------------------------------------------------------------- 除權除息
+
+
+def parse_exrights(payload: dict, tickers) -> list[dict]:
+    out = []
+    for row in _table(payload, "除權息").get("data", []):
+        if row[1] in tickers and num(row[3]) and num(row[4]):
+            out.append({"date": roc_date(row[0]), "ticker": row[1], "prev_close": num(row[3]),
+                        "ref": num(row[4]), "kind": row[8].strip()})
+    return out
+
+
+def fetch_exrights(start: date, end: date, tickers) -> list[dict]:
+    return parse_exrights(get_json(EXDAILYQ.format(start=_slash(start), end=_slash(end))), tickers)
+
+
+# ---------------------------------------------------------------- 處置股
 
 
 def _clean(s) -> str:
@@ -45,4 +115,4 @@ def parse_disposition(payload: dict) -> list[dict]:
 
 def fetch_disposition(start: date, end: date) -> list[dict]:
     """公布日期介於 start～end 的上櫃處置股。"""
-    return parse_disposition(get_json(DISPOSAL.format(start=f"{start:%Y/%m/%d}", end=f"{end:%Y/%m/%d}")))
+    return parse_disposition(get_json(DISPOSAL.format(start=_slash(start), end=_slash(end))))
