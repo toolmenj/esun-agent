@@ -78,7 +78,11 @@ python -m core.data.collect                                     # Part A 資料�
 python tools/run_day.py --date <交易日>                          # 選股 → 組合 → D-Plan → 官方驗證 → logs/runs/<交易日>/
 python tools/run_day.py --date <交易日> --llm                    # 另啟用 LLM 事件否決（呼叫 API）
 python tools/run_day.py --start 2026-09-01 --days 24 --simulate  # 歷史空跑（寫 logs/dryrun/，不進版控）
+python tools/daily.py produce                                    # 執行機每日主流程：明天是交易日 → 產出 → 把關 → 指定待上傳檔案 → push → 推播
 ```
+
+**執行機**：實驗室伺服器上的 Docker 容器（`deploy/`），依台北時間 19:30 抓資料、19:45 產出明天的 D-Plan，
+Telegram 傳送指定的檔案，交易日早上 07:30–08:30 人工上傳（`workflow/submit_sop.md`；主辦方提供提交 API 後改自動）。
 
 24 個交易日模擬（2026/9/1–10/6）：每天都可提交、零拒收零警告；現金 3–9%、持股 22 檔、單檔最高 9.9%。
 同期淨值 +1.4%，150 檔等權 +5.9%。尚缺：提交 API（主辦方未提供規格）、持股 API 對帳、排程與推播。
@@ -90,7 +94,7 @@ L2 模型   core/models/    M1 波動度 / M2 報酬排序 / M3 隔夜收斂 / M
 L3 決策   core/portfolio/ 目標權重建構與三層再平衡
 L4 合規   core/dplan/validator.py  結構層 + 語意層 C 檢查
 L5 敘事   skills/         6 個受限 Skill，產出證據鏈各層
-L6 維運   workflow/       三段式排程、自動選版、提交與回執
+L6 維運   tools/daily.py  每日主流程、交易日曆、提交前把關、指定版本、推播（deploy/ 為容器部署）
 ```
 
 每日流程與降級路徑見 `workflow/daily.yaml`、`workflow/fallback.yaml`。
@@ -125,8 +129,8 @@ L6 維運   workflow/       三段式排程、自動選版、提交與回執
    （`tools/replay_day.py`，LLM 原始回應錄製落盤，重放時讀錄製檔而非重新呼叫）
 2. **版本對帳** — 每份 D-Plan 的 `agent_metadata.code_version` 對應當天實際執行的 git commit；
    初賽期間不改寫歷史，無改動日亦有 commit
-3. **選版自動化** — 同日多版一律取「最後一個通過 validator 的版本」，人不得挑選
-   （`workflow/daily.yaml` 的 `submit_selection`）
+3. **選版自動化** — 每個交易日由程式指定唯一一個通過提交前把關的版本（`SUBMIT.json`，含檔案 hash），
+   人只上傳該檔案，上傳紀錄會比對 hash（`core/dplan/submit.py`、`workflow/daily.yaml` 的 `submit_selection`）
 
 人工在開賽期間僅得：修復程式錯誤後讓系統自行重跑、重送系統已產出的檔案、停止提交。
 不得手改 D-Plan 任何欄位、不得在版本間挑選、不得依當日盤勢調整參數。

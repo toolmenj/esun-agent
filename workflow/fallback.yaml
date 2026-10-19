@@ -3,13 +3,22 @@ degradations:
   - when: 新聞來源抓取失敗
     then: 略過 media observations，改用純行情證據鏈（sources 仍 ≥1）
   - when: LLM 呼叫失敗或逾時
-    then: 退回 fallback_rules_only 版本；no_trade 理由改用樣板字串
+    then: 退回規則版（evening 段本身不依賴 LLM）；no_trade 理由改用樣板字串
   - when: 持股 API 無回應
     then: 停止產出委託，改出全 no_trade_decisions 的零交易 D-Plan（仍算成功繳交）
-  - when: validator 未過
-    then: 自動修正可修項目後重跑；仍不過則提交前一段成功版本
+    # ⚠️ 待 Part B 與隊長決定：目前 core/ledger/settlement.LiveLedger 的實作是「保守持股照常交易」
+    #   （假設賣單全成交、買單全沒成交 → 不會超賣，但會高估現金，照常買進可能使現金為負而被記警告）。
+    #   兩者擇一後，這一條與程式要一致
+  - when: 提交前把關未過（REJECT）
+    then: 不指定待上傳檔案並告警；修程式後讓系統重跑（下一個排程 07:20 會自動補產）
+  - when: 只有警告（WARN）
+    then: 照樣指定並告警（不交也會記警告）
+  - when: 前一交易日行情未落盤
+    then: 先補抓一次；仍沒有就不產出並告警，下一個排程重試
   - when: 提交失敗
-    then: 指數退避重試至 08:45，仍失敗則推播人工告警（人僅得重送同一份檔案）
+    then: 人工上傳期間依 workflow/submit_sop.md 重試至 08:45；有 API 後改為指數退避自動重試（人僅得重送同一份檔案）
+  - when: 執行機停機
+    then: 容器重啟後 tools/scheduler.py 補跑仍在時限內的工作；produce 補跑時限 12 小時
 human_allowed_actions:
   - 修復程式錯誤並讓系統自行重跑
   - 重新送出「系統已產出」的檔案
