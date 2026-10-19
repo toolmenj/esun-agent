@@ -38,3 +38,12 @@ def test_negative_reproduces_official_codes():
     assert ("C1", REJECT) in codes
     assert ("C2", WARN) in codes
     assert ("C9", WARN) in codes
+
+
+def test_positive_unaffected_by_compliance_flag_off():
+    """官方正例是縮小比例示範檔（3 檔），業務規則預設不開；開了會指出檔數不足。"""
+    path = GOLDEN / "D-Plan_TEAM_042_2026-10-27.json"
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    state = json.loads((GOLDEN / "state_TEAM_042.json").read_text(encoding="utf-8"))
+    codes = {f.code for f in validate(plan, str(SCHEMA), path=str(path), compliance=True, **state)}
+    assert "C-CNT" in codes

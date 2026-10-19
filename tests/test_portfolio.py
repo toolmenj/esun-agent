@@ -1,0 +1,119 @@
+"""正式組合建構（#20）：目標組合、再平衡、事件調整、合規預檢。合成資料，不需網路。"""
+import pytest
+import yaml
+
+from core.contracts import EventAdjustment, NewsItem, SignalSet
+from core.portfolio.construct import Params, load_params, plan_trades, precheck, target_weights
+from core.portfolio.rebalance import apply_rebalance
+from core.portfolio.theme import tech_set
+
+ROOT = __import__("pathlib").Path(__file__).resolve().parents[1]
+UNIVERSE = [t["ticker"] for t in yaml.safe_load((ROOT / "rules" / "universe.yaml").read_text(encoding="utf-8"))["tickers"]]
+TECH = [t for t in UNIVERSE if t in tech_set()]
+P = load_params()
+NAV = 1_000_000_000
+PRICE = 100.0
+
+
+def news():
+    return [NewsItem(title="重大訊息", url="https://mops.twse.com.tw/x", authority="mops",
+                     published_at="2026-10-13T18:00:00+08:00", fetched_at="2026-10-13T18:05:00+08:00")]
+
+
+def signals(order, adjust=None):
+    """order 依序由高到低排名。"""
+    n = len(order)
+    return SignalSet(date="2026-10-13", return_rank={t: 1 - i / n for i, t in enumerate(order)}, event_adjust=adjust or {})
+
+
+def shares_for(w):
+    return int(w * NAV / PRICE // 1000) * 1000
+
+
+def held(weights):
+    return {t: shares_for(w) for t, w in weights.items()}
+
+
+def prices(ts):
+    return {t: PRICE for t in ts}
+
+
+def test_params_read_from_models_yaml():
+    assert (P.core_n, P.sat_n, P.rebalance_every, P.band) == (10, 12, 5, 0.03)
+    assert P.trim_at == 0.095 and P.cap("2330") == 0.25 and P.cap("2317") == 0.10
+
+
+def test_target_core_satellite_and_invest():
+    tw = target_weights(signals(TECH[:40]), {}, P)
+    assert len(tw.weights) == P.core_n + P.sat_n
+    core = [w for t, w in tw.weights.items() if tw.rationale[t] == "core"]
+    assert len(core) == P.core_n and all(w <= 0.10 for w in tw.weights.values())
+    assert sum(tw.weights.values()) == pytest.approx(0.97)
+
+
+def test_target_keeps_holdings_within_buffer():
+    order = TECH[:60]
+    holding = order[30]                                       # 第 31 名：在前 35 名內 → 續抱
+    tw = target_weights(signals(order), {holding: 1000}, P)
+    assert holding in tw.weights
+    tw = target_weights(signals(order), {order[40]: 1000}, P)  # 第 41 名：跌出續抱範圍
+    assert order[40] not in tw.weights
+
+
+def test_veto_excluded_and_downweight_multiplied():
+    order = TECH[:40]
+    adj = {order[0]: EventAdjustment(order[0], "veto", 0.0, "財報造假", news()),
+           order[1]: EventAdjustment(order[1], "downweight", 0.5, "訴訟", news())}
+    tw = target_weights(signals(order, adj), {}, P)
+    assert order[0] not in tw.weights
+    assert tw.weights[order[1]] == pytest.approx(P.core_w * P.scale(False) * 0.5)
+
+
+def test_rebalance_band_keeps_small_deviation():
+    order = TECH[:40]
+    tw = target_weights(signals(order), {}, P)
+    h = held(tw.weights)
+    trade, reasons = apply_rebalance(signals(order), h, prices(order), NAV, tw, P)
+    assert trade == {} and set(reasons) == set(h)
+
+
+def test_non_rebalance_day_trims_overweight_and_vetoes():
+    order = TECH[:40]
+    tw = target_weights(signals(order), {}, P)
+    w = dict(tw.weights)
+    w[order[0]] = 0.099                                       # 價格上漲逼近上限
+    h = held(w)
+    adj = {order[1]: EventAdjustment(order[1], "veto", 0.0, "下市", news())}
+    trade, _ = apply_rebalance(signals(order, adj), h, prices(order), NAV, None, P)
+    assert trade[order[0]] == pytest.approx(P.core_w * P.scale(False))
+    assert trade[order[1]] == 0.0
+    assert not [t for t in trade if t not in h]                # 出清 1 檔 → 22-1=21 ≥ 20，不必補
+
+
+def test_non_rebalance_day_refills_to_min_count():
+    order = TECH[:40]
+    h = held({t: 0.04 for t in order[:20]})
+    adj = {order[0]: EventAdjustment(order[0], "veto", 0.0, "下市", news())}
+    trade, _ = apply_rebalance(signals(order, adj), h, prices(order), NAV, None, P)
+    new = [t for t in trade if t not in h]
+    assert trade[order[0]] == 0.0 and len(new) == 1 and new[0] == order[20]
+
+
+def test_decision_cap_30_prioritises_exits_and_entries():
+    order = TECH[:80]
+    h = held({t: 0.04 for t in order[50:72]})                 # 22 檔全部跌出 → 全出清 + 22 檔新建 = 44 筆
+    tw = target_weights(signals(order), h, P)
+    trade, reasons = apply_rebalance(signals(order), h, prices(order), NAV, tw, P)
+    assert len(trade) == 30
+
+
+def test_plan_trades_full_pipeline_compliant():
+    order = TECH[:60]
+    tp = plan_trades(signals(order), {}, prices(order), NAV, rebalance_day=True, benchmarks={})
+    assert len(tp.trade) == 22 and tp.precheck == [] and tp.active_share["min"] == 1.0
+
+
+def test_precheck_flags_count_weight_cash():
+    p = Params(**{**P.__dict__})
+    msgs = precheck({"2317": 0.12}, {}, {"2317": PRICE}, NAV, p)
+    assert any("1 檔" in m for m in msgs) and any("超過上限" in m for m in msgs) and any("現金" in m for m in msgs)

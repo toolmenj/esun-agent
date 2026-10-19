@@ -10,6 +10,8 @@
   C9  posture 宣告與實際委託方向不符      → 警告
   C13 賣出股數超過實際持有                → 拒收
 
+業務規則（compliance=True）：C-UNIV 名單外、C-CNT 檔數、C-WGT 單檔上限、C-CASH 現金 → 警告（官方記警告，不拒收）
+
 需要外部狀態（持股、前日淨值、前日收盤價）的檢查在缺資料時回報 SKIPPED，
 不會假裝通過 —— 開賽前這些檢查必須全部亮綠燈。
 """
@@ -17,6 +19,8 @@
 import json
 import re
 from pathlib import Path
+
+import yaml
 
 REJECT, WARN, SKIP = "REJECT", "WARN", "SKIP"
 
@@ -235,6 +239,66 @@ def check_posture(plan, prev_close, prev_nav, cash):
     return out
 
 
+_rules = None
+
+
+def _compliance_rules():
+    global _rules
+    if _rules is None:
+        root = Path(__file__).resolve().parents[2]
+        comp = yaml.safe_load((root / "rules" / "compliance.yaml").read_text(encoding="utf-8"))
+        uni = yaml.safe_load((root / comp["universe_file"]).read_text(encoding="utf-8"))
+        _rules = {**comp, "universe": {str(t["ticker"]) for t in uni["tickers"]}}
+    return _rules
+
+
+def check_compliance(plan, holdings, prev_nav, prev_close, cash):
+    """業務規則（辦法五(七)～(九)、(十四)，數字讀 rules/compliance.yaml）：以前收、委託全數成交估算結算後狀態。
+      C-UNIV  持有或買進 150 檔名單外個股
+      C-CNT   持股檔數非 20–30
+      C-WGT   單檔超過上限 10%（2330 為 25%）；因加碼而超限當日即記警告，價格波動超限有 5 日寬限
+      C-CASH  現金為負或超過 25%
+    官方對這些情形是「記警告」而非拒收，所以等級為 WARN；未提供持股／前收／淨值／現金時回報 SKIP。"""
+    if holdings is None or not prev_close or not prev_nav or cash is None:
+        return [Finding("C-BIZ", SKIP, "未提供持股/前收/淨值/現金，業務規則未驗證")]
+    rules = _compliance_rules()
+    fee, tax = rules["trading"]["fee_rate"], rules["trading"]["tax_rate"]
+    after, cash_after, bought = dict(holdings), cash, set()
+    for o in plan.get("orders", []):
+        tk, n = o["ticker"], o["shares"]
+        amount = n * prev_close.get(tk, 0)
+        if o["side"] == "BUY":
+            after[tk] = after.get(tk, 0) + n
+            cash_after -= amount * (1 + fee)
+            bought.add(tk)
+        else:
+            after[tk] = after.get(tk, 0) - n
+            cash_after += amount * (1 - fee - tax)
+    after = {t: n for t, n in after.items() if n > 0}
+
+    out = []
+    for t in sorted(set(after) - rules["universe"]):
+        out.append(Finding("C-UNIV", WARN, "{} 不在 150 檔名單內".format(t)))
+    lo, hi = rules["holdings"]["min_count"], rules["holdings"]["max_count"]
+    if not lo <= len(after) <= hi:
+        out.append(Finding("C-CNT", WARN, "委託後持股 {} 檔，須介於 {}–{} 檔".format(len(after), lo, hi)))
+    caps = {str(k): v for k, v in rules["weights"]["exceptions"].items()}
+    for t, n in sorted(after.items()):
+        if t not in prev_close:
+            out.append(Finding("C-WGT", SKIP, "{} 缺前收，權重未驗證".format(t)))
+            continue
+        w, cap = n * prev_close[t] / prev_nav, caps.get(t, rules["weights"]["default_max"])
+        if w > cap:
+            why = ("加碼造成，當日即記警告" if t in bought else
+                   "價格波動造成，{} 個交易日內須減碼".format(rules["weights"]["breach_grace_days_price_drift"]))
+            out.append(Finding("C-WGT", WARN, "{} 委託後權重 {:.2%} 超過上限 {:.0%}（{}）".format(t, w, cap, why)))
+    pct = cash_after / prev_nav
+    if not rules["cash"]["min_pct"] <= pct <= rules["cash"]["max_pct"]:
+        out.append(Finding("C-CASH", WARN, "委託後現金估 {:.2%}，須介於 {:.0%}–{:.0%}".format(
+            pct, rules["cash"]["min_pct"], rules["cash"]["max_pct"])))
+    return out
+
+
 def check_filename(plan, path):
     """檔名須為 D-Plan_<team_id>_<trade_date>.json 且與內容一致。"""
     if path is None:
@@ -247,7 +311,9 @@ def check_filename(plan, path):
 
 
 def validate(plan, schema_path, path=None, holdings=None, prev_holdings=None,
-             prev_nav=None, prev_close=None, cash=None):
+             prev_nav=None, prev_close=None, cash=None, compliance=False):
+    """compliance=True 另檢查業務規則（150 檔、20–30 檔、單檔上限、現金 0–25%）。
+    官方正例是縮小比例的示範檔（3 檔持股），不適用業務規則，所以預設不開；每日執行一律要開。"""
     findings = []
     findings += check_schema(plan, schema_path)
     findings += check_id_sequence(plan)
@@ -258,6 +324,8 @@ def validate(plan, schema_path, path=None, holdings=None, prev_holdings=None,
     findings += check_orders(plan, holdings, prev_nav, prev_close)
     findings += check_posture(plan, prev_close, prev_nav, cash)
     findings += check_filename(plan, path)
+    if compliance:
+        findings += check_compliance(plan, holdings, prev_nav, prev_close, cash)
     return findings
 
 
