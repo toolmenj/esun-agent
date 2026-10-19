@@ -58,3 +58,21 @@ def test_orders_follow_official_formula(tmp_path):
     c = ctx({}, {TICKERS[0]: 0.0873})
     plan = build_dplan(c)
     assert plan["orders"][0]["shares"] == official_shares(0.0873, prev_nav(c), c.prev_close[TICKERS[0]])
+
+
+def test_event_reasons_reach_inferences(tmp_path):
+    """降權的買進要寫出降權原因；被否決而沒買的候選股，事件證據也要有推論承接。"""
+    def ev(t, title):
+        return NewsItem(title=title, url=f"https://example.com/{t}", authority="mops",
+                        published_at="2026-10-26T17:00:00+08:00", fetched_at="2026-10-26T18:00:00+08:00", tickers=[t])
+    adj = {TICKERS[0]: EventAdjustment(TICKERS[0], "downweight", 0.5, "月營收由正轉負：年增率轉負", [ev(TICKERS[0], "營收")]),
+           TICKERS[25]: EventAdjustment(TICKERS[25], "veto", 0.0, "停工或重大災害：工廠停工", [ev(TICKERS[25], "停工")])}
+    targets = {t: (0.085 if i < 10 else 0.009) for i, t in enumerate(TICKERS[:22])}
+    targets[TICKERS[0]] = 0.0425
+    plan = check(ctx({}, targets, adj), tmp_path)
+    logic = {i["conclusion"]: i["logic"] for i in plan["inferences"]}
+    assert any("月營收由正轉負" in v and "乘以 0.5" in v for k, v in logic.items() if k.startswith(TICKERS[0]))
+    veto = [i for i in plan["inferences"] if "事件否決" in i["conclusion"]]
+    assert len(veto) == 1 and TICKERS[25] in veto[0]["conclusion"]
+    ev_obs = {o["obs_id"] for o in plan["observations"] if o["topic"] == "event"}
+    assert ev_obs <= {r for i in plan["inferences"] for r in i["premise_refs"]}

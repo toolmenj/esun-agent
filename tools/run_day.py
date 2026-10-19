@@ -12,7 +12,8 @@
 - 組合：core/portfolio/construct.plan_trades（目標組合 → 再平衡 → 產業占比 → Active Share → 合規預檢）
 - 證據鏈：固定模板（core/dplan/build.py）；之後可改由 skills/ 的 LLM 版本撰寫
 產出：logs/runs/<date>/（正式）或 logs/dryrun/<date>/（--simulate）下的 D-Plan、ledger.json、portfolio.json、
-calibration.json、theme.json、active_share.json、findings.json（--simulate 另有 state_after.json）
+calibration.json、theme.json、active_share.json、findings.json、alerts.json（--simulate 另有 state_after.json；
+--llm 另有 news.json 與 LLM 原始 IO）
 """
 
 import argparse
@@ -20,7 +21,7 @@ import json
 import math
 import subprocess
 import sys
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -31,8 +32,10 @@ sys.path.insert(0, str(ROOT))
 
 from core.dplan.build import DayContext, build_dplan, official_shares, prev_nav  # noqa: E402
 from core.dplan.validator import REJECT, WARN, is_submittable, validate  # noqa: E402
+from core.ledger.api import load_secrets  # noqa: E402
 from core.ledger.settlement import LiveLedger, SimLedger  # noqa: E402
 from core.models.ml_rank import snapshot_panels  # noqa: E402
+from core.models.event_veto import load_rules  # noqa: E402
 from core.models.signals import build_signals  # noqa: E402
 from core.portfolio.construct import load_params, plan_trades  # noqa: E402
 
@@ -104,6 +107,18 @@ def market_facts(history) -> dict[str, float]:
             "ew_ret_20_pct": float(ew20 * 100)}
 
 
+def load_day_news(as_of):
+    """事件否決用的重訊與處置股（Part A 的 data/news/）：as_of 往前 lookback_days 個日曆日內發布者。
+    沒有資料不中斷，只告警——否決是加分項，不能讓它擋住當天的繳交。"""
+    from core.store.news import load_news
+    since = (date.fromisoformat(as_of) - timedelta(days=load_rules()["lookback_days"])).isoformat()
+    try:
+        news = load_news(since, as_of)
+    except Exception as exc:                                    # noqa: BLE001
+        return [], f"重訊讀取失敗，事件否決只用月營收：{exc}"
+    return news, None
+
+
 def write_json(path, obj):
     Path(path).write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
 
@@ -136,7 +151,14 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
     write_json(out_dir / "ledger.json", settled.record)
     holdings, ctx_cash = settled.holdings, settled.cash
 
-    signals = build_signals(history, holdings=list(holdings), use_llm=use_llm, log_dir=out_dir)
+    news, news_alert = load_day_news(as_of) if use_llm else ([], None)
+    llm_alerts = [news_alert] if news_alert else []
+    if use_llm:
+        load_secrets()                                          # ANTHROPIC_API_KEY（config/secrets.env）
+        write_json(out_dir / "news.json", [{"published_at": n.published_at, "tickers": n.tickers, "title": n.title,
+                                            "url": n.url, "authority": n.authority} for n in news])
+    signals = build_signals(history, news=news, holdings=list(holdings), use_llm=use_llm, log_dir=out_dir,
+                            alerts=llm_alerts)
     calibration = json.loads((out_dir / "calibration.json").read_text(encoding="utf-8"))
 
     nav = ctx_cash + sum(n * prev_close[t] for t, n in holdings.items())
@@ -171,16 +193,18 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
     (out_dir / "findings.json").write_text(json.dumps([vars(f) for f in findings], ensure_ascii=False, indent=2), encoding="utf-8")
     ok = is_submittable(findings)
 
-    alerts = list(settled.alerts)
+    alerts = list(settled.alerts) + llm_alerts
     if tp.active_share.get("error"):
         alerts.append(f"Active Share benchmark 抓取失敗：{tp.active_share['error']}")
     alerts += [f"合規預檢：{m}" for m in tp.precheck]
+    write_json(out_dir / "alerts.json", alerts)                     # 監控面板（#22）與推播（#25）讀這裡
     result = {"trade_date": trade_date, "as_of": as_of, "submittable": ok, "rebalance_day": rebalance_day,
               "decisions": len(plan["decisions"]), "orders": len(plan["orders"]), "no_trade": len(plan["no_trade_decisions"]),
               "findings": [f"{f.level}[{f.code}] {f.message}" for f in findings if f.level in (REJECT, WARN)],
               "calibration": {k: calibration.get(k) for k in ("method", "mode", "weights")},
               "active_share": {k: tp.active_share.get(k) for k in ("min", "worst_etf", "swaps", "error")},
-              "tech_share": tp.theme["after"], "ledger": settled.record.get("source"), "alerts": alerts}
+              "tech_share": tp.theme["after"], "ledger": settled.record.get("source"), "alerts": alerts,
+              "news": len(news), "event_adjust": {t: a.action for t, a in signals.event_adjust.items()}}
     if simulate:
         snap = next((s for s in snaps if s.date == trade_date), None)
         if snap is None:

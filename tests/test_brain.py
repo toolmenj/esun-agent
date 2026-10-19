@@ -185,3 +185,19 @@ def test_future_revenue_in_snapshot_is_still_ignored():
     a = build_features(make_history(80, revenue=REVENUE))
     b = build_features(make_history(80, revenue=REVENUE + future))
     assert a == b
+
+
+def test_llm_failure_does_not_stop_signals(tmp_path):
+    """LLM 掛掉（金鑰、逾時）時當天不做事件調整，照常產出 SignalSet 並告警。"""
+    from core.models.signals import build_signals
+
+    class Broken:
+        beta = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: (_ for _ in ()).throw(TimeoutError("逾時"))))
+
+    history = make_history(150, seed=3, revenue=REVENUE)
+    alerts = []
+    s = build_signals(history, news=[news(1, t, f"{history[-1].date}T18:00:00+08:00") for t in TICKERS],
+                      client=Broken(), log_dir=tmp_path, alerts=alerts)
+    assert s.event_adjust == {} and s.return_rank
+    assert len(alerts) == 1 and "逾時" in alerts[0]
+    assert (tmp_path / "event_veto_error.json").exists()
