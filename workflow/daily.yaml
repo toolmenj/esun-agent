@@ -1,51 +1,64 @@
-# 每日執行流程
+# 每日執行流程（實作：tools/daily.py；排程：deploy/schedule.yaml；上傳：workflow/submit_sop.md）
 #
-# 繳交窗口：前一交易日 19:30 ~ 當日 08:55（辦法 五(三)，例：10/26 的窗口是 10/25 19:30 開始）
-# ⚠️ 規格衝突待確認：D-Plan.schema.json 的 description 寫「每台股交易日 05:00–08:55」，
-#    與辦法的 19:30 起算不一致。若以 schema 為準，下方 T-1 的兩段保底全部失效。
-#    → 見 代辦.md P0-2，開賽前必須問到答案
-#
-# 每日提交上限 25 次，同日重繳用同一檔名，以最後一次為準
+# 繳交窗口：交易日「前一日 19:30」~「當日 08:55」（辦法五(三)，前一日指日曆上的前一天：
+#   週一的窗口從週日 19:30 開始，所以週五晚上不產出週一的 D-Plan，週日晚上才產出）
+# ⚠️ 待確認（#10）：D-Plan.schema.json 的 description 寫「每台股交易日 05:00–08:55」。
+#   兩種說法下都有效的是 05:00–08:55，人工上傳固定在 07:30–08:30
+# 交易日曆：TWSE 官方休市表（core/data/calendar.py）；10/26 光復節補假休市，初賽 10/27–11/27 共 24 個交易日
+# 每日提交上限 25 次；同日重繳用同一檔名，以最後一次為準
 
 stages:
-  - id: fallback_rules_only
-    at: "T-1 19:45"
+  - id: evening
+    at: "19:45"                       # 19:30 先 collect（收盤行情、三大法人、重訊）
     depends_on_llm: false
-    description: 純規則版。只用收盤資料 + 再平衡規則產出合法 D-Plan，不含新聞與 LLM 推論。
-    purpose: 保底。確保就算後續全部失敗，今天也有一份成功繳交（24 日需 22 日成功）
-    on_failure: 發警報，人工僅得修 bug 重跑，不得手改持倉
+    target: 明天是交易日才產出明天的 D-Plan（core/data/calendar.py）
+    description: 規則版。前一交易日收盤資料 + 機器學習排序與自主校正 + 正式組合建構，產出完整證據鏈
+    on_failure: 推播告警；07:20 自動補產
 
-  - id: full_analysis
-    at: "T-1 23:00"
-    depends_on_llm: true
-    description: 完整版。納入美股收盤、ADR、夜盤、新聞萃取，跑完整證據鏈。
-    on_failure: 保留 T-1 19:45 版本，不降級為人工介入
+  - id: morning_catch_up
+    at: "07:20"
+    depends_on_llm: false
+    description: 只在前一晚沒有成功指定待上傳檔案時補產（已有就略過，不產第二版）
+    on_failure: 07:25 推播「今天沒有可上傳的 D-Plan」緊急告警
 
-  - id: final_refresh
-    at: "T 07:30"
-    depends_on_llm: true
-    description: 最終版。納入台指期夜盤最終收盤與盤前新聞，重算委託。
-    on_failure: 保留前一段成功版本
+  # 暫停：LLM 事件否決尚未接上重訊（#21），美股／ADR／夜盤資料未實作。
+  # 現在多跑一段結果與 evening 相同，只會增加人工上傳的負擔。#21 完成且有自動提交 API 後再啟用：
+  # - id: full_analysis   at: "23:00"  depends_on_llm: true
+  # - id: final_refresh   at: "07:30"  depends_on_llm: true
 
 submit_selection:
-  # ⚠️ 自主性關鍵：選版邏輯必須寫死，不得由人挑選（辦法 五(三) 不可透過人為方式產製）
-  policy: latest_passing
-  definition: 取「最後一個通過 validator 全部檢查」的版本自動提交
+  # ⚠️ 自主性關鍵：選版邏輯寫死，不得由人挑選（辦法五(三)）
+  policy: one_designated_version
+  definition: >
+    一天只指定一個版本。每次執行存在 logs/runs/<日期>/versions/<時分>/；第一個通過提交前把關的版本
+    複製到當日根目錄並寫 SUBMIT.json，之後的排程看到 SUBMIT.json 就略過。人只上傳 SUBMIT.json 指定的檔案。
+    （之前的 latest_passing 適用於多段自動提交；人工上傳時多段產出等於讓人挑版本，故改為單一版本）
   human_override: forbidden
 
+modes:
+  auto: 目標交易日在開賽日（config/settings.yaml contest.start_date）之前 → 演練，寫 logs/rehearsal/、不 push
+  rule: 開賽前不寫 logs/runs/：LiveLedger 以 logs/runs 的前一日 ledger.json 接續帳本，演練資料會被當成真的前一日
+
 pre_run:
-  - id: git_commit
-    description: 跑之前自動 commit，把 short hash 寫進 agent_metadata.code_version
-    note: 初賽期間不得 rebase / force push / 改寫歷史；無改動日也要有 commit
+  - id: git_check
+    description: 只在 main、工作目錄乾淨時執行；git pull --ff-only。不乾淨就停止並告警
+    note: 不在執行機上自動 commit 程式碼（會把未經 review 的改動推上 main）；code_version 取 HEAD
+  - id: data_check
+    description: 前一交易日的行情已落盤（或交易所臨時休市）；沒有就補抓一次，仍沒有就不產出並告警
   - id: fetch_holdings
-    description: GET /api/portfolio/holdings/ 取得伺服器結算持股
+    description: GET /api/portfolio/holdings/ 取得伺服器結算持股（core/ledger/settlement.LiveLedger）
     note: 絕不可自行推算持股。賣出超過實際持有 → 整份拒收（C13）
 
 post_run:
-  - id: validate
-    description: tools/validate_dplan.py，結構 + 引用鏈 + 業務規則全過才可提交
-  - id: submit
-  - id: verify_receipt
-    description: 提交後回讀確認，失敗則重試並推播告警
+  - id: preflight
+    description: core/dplan/submit.preflight：檔名／team_id／trade_date、交易日、截止時間、run_completed_at、結構重驗、findings
+    blocking: REJECT 擋下（不指定待上傳）；WARN 照樣指定並告警（不交也會記警告）
+  - id: designate
+    description: 指定版本複製到當日根目錄（含 ledger.json、portfolio.json，供隔天帳本接續）並寫 SUBMIT.json
   - id: archive_run
-    description: 快照 hash、LLM 原始 IO、D-Plan 各版、回執全部落盤到 logs/runs/<date>/
+    description: commit 並 push logs/runs/<日期>/（含所有版本、run.json 的 snapshot_hash 與 code_version）
+  - id: notify
+    description: Telegram 傳送指定的 D-Plan 檔案與摘要
+  - id: submit
+    description: 人工上傳（workflow/submit_sop.md），上傳後 python -m core.dplan.submit <日期> --record
+    note: 主辦方提供 API 後改為 core/dplan/submit.submit() 自動提交、回讀確認、指數退避重試
