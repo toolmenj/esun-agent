@@ -33,12 +33,16 @@
 dc() { docker compose --env-file .env -f deploy/docker-compose.yml "$@"; }
 ```
 
-**1. 取得程式碼（固定在 main）**
+**1. 取得程式碼（固定在 main）**：repo 是 private，用 deploy key clone（隊長加好 key 之後）
 
 ```bash
-git clone https://github.com/toolmenj/esun-agent.git /srv/esun-agent && cd /srv/esun-agent
+sudo mkdir -p /srv/esun-agent && sudo chown "$USER:$USER" /srv/esun-agent
+GIT_SSH_COMMAND="ssh -i /srv/esun-secrets/deploy_key -o IdentitiesOnly=yes"   git clone git@github.com:toolmenj/esun-agent.git /srv/esun-agent
+cd /srv/esun-agent
 git config core.hooksPath .githooks
-cp deploy/.env.example .env && chmod 600 .env     # 填入 RUNNER_UID/GID（id -u / id -g）、DEPLOY_KEY_PATH 等
+git config core.sshCommand "ssh -i /srv/esun-secrets/deploy_key -o IdentitiesOnly=yes"
+cp deploy/.env.example .env && chmod 600 .env
+sed -i "s/^RUNNER_UID=.*/RUNNER_UID=$(id -u)/; s/^RUNNER_GID=.*/RUNNER_GID=$(id -g)/" .env
 ```
 
 **2. 建置映像並做冒煙測試**
