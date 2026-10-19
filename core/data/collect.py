@@ -27,6 +27,7 @@ from pathlib import Path
 from core.data import disposition, market, mops
 from core.data.http import now_ts
 from core.data.universe import universe
+from core.ops import clock
 from core.store import news as store
 from core.store import snapshot
 
@@ -203,7 +204,7 @@ def run_market(start: date, end: date, now: datetime, root=snapshot.MARKET, log=
 
 
 def main(argv=None):
-    now = datetime.now().astimezone()
+    now = clock.now()
     today = now.date()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--start", type=date.fromisoformat, default=today)

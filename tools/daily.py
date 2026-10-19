@@ -1,0 +1,267 @@
+"""每日主流程（執行機排程呼叫）：判斷交易日 → 產出 D-Plan → 把關 → 指定待上傳檔案 → 落盤 → 推播。
+
+    python tools/daily.py produce                 # 19:45：明天是交易日就產出明天的 D-Plan
+    python tools/daily.py produce --rehearsal     # 強制演練：寫 logs/rehearsal/，不碰正式紀錄、不 push
+    python tools/daily.py remind                  # 07:20：今天要上傳哪個檔案（再傳一次檔案）
+    python tools/daily.py escalate                # 08:40：今天還沒有上傳紀錄就緊急告警
+
+設計（workflow/daily.yaml、fallback.yaml）：
+- 目標交易日：現在早於今天 08:55 且今天是交易日 → 今天（補跑）；否則明天是交易日 → 明天；否則不產出。
+  繳交窗口是「前一日 19:30」起算，所以週五晚上不產出週一的 D-Plan，週日晚上才產出
+- 一天只有一個正式版本：已有 SUBMIT.json 就略過（--force 重產）。每次執行存在 versions/<時分>/，
+  通過把關的版本才複製到當日根目錄並寫 SUBMIT.json；人只上傳那一個檔案，不挑版本
+- 資料不是最新（前一交易日的行情沒抓到）時先補抓一次，仍不是最新就不產出、緊急告警，等下一次排程重試
+- 模式（--mode，預設 auto）：目標日在開賽前自動演練（logs/rehearsal/、不 push），從開賽日起自動正式
+- 只在 main、工作目錄乾淨時執行（演練也檢查）；跑前只快進 pull；正式模式跑後 commit 並 push logs/runs/<日期>/
+- 結束碼：0 完成或不需產出；1 有警告但已指定待上傳檔案；2 沒有可上傳的檔案（需要人處理）
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import traceback
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tools"))
+
+from core.data import calendar  # noqa: E402
+from core.dplan import submit  # noqa: E402
+from core.ops import clock, notify  # noqa: E402
+
+RUNS = ROOT / "logs" / "runs"
+REHEARSAL = ROOT / "logs" / "rehearsal"
+MARKET = ROOT / "data" / "market"
+PROMOTE = ("ledger.json", "portfolio.json", "calibration.json", "theme.json", "active_share.json", "findings.json")
+SETTINGS = yaml.safe_load((ROOT / "config" / "settings.yaml").read_text(encoding="utf-8"))
+CONTEST = (SETTINGS["contest"]["start_date"], SETTINGS["contest"]["end_date"])
+
+
+class Stop(Exception):
+    """流程停止：message 會推播；code 是結束碼。"""
+    def __init__(self, message, code=2):
+        super().__init__(message)
+        self.code = code
+
+
+# ---------------------------------------------------------------- 判斷
+
+
+def target_date(now: datetime, cal_root=None) -> date | None:
+    kw = {} if cal_root is None else {"root": cal_root}
+    today = now.date()
+    if now < datetime.combine(today, submit.WINDOW_CLOSE, clock.TPE) and calendar.is_trading_day(today, **kw):
+        return today
+    tomorrow = today + timedelta(days=1)
+    return tomorrow if calendar.is_trading_day(tomorrow, **kw) else None
+
+
+def expected_as_of(target: date, cal_root=None) -> date:
+    """目標交易日的前一個交易日（D-Plan 依據的收盤日）。"""
+    kw = {} if cal_root is None else {"root": cal_root}
+    d = target - timedelta(days=1)
+    while not calendar.is_trading_day(d, **kw):
+        d -= timedelta(days=1)
+    return d
+
+
+def data_ready(as_of: date, market=MARKET) -> bool:
+    """前一交易日的行情已落盤（或交易所當天臨時休市，例如颱風假）。"""
+    k = f"{as_of:%Y%m%d}"
+    return (Path(market) / "daily" / f"{k}.json").exists() or (Path(market) / "daily" / f"{k}.closed").exists()
+
+
+# ---------------------------------------------------------------- git
+
+
+def git(*args, check=True) -> str:
+    r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    if check and r.returncode != 0:
+        raise Stop(f"git {' '.join(args)} 失敗：{(r.stderr or r.stdout).strip()[:300]}")
+    return r.stdout.strip()
+
+
+def git_preflight(pull=True):
+    branch = git("branch", "--show-current")
+    if branch != "main":
+        raise Stop(f"執行機不在 main（目前 {branch}）：正式 D-Plan 只能用 main 產出")
+    dirty = git("status", "--porcelain", "--untracked-files=no")
+    if dirty:
+        raise Stop(f"執行機工作目錄有未提交的改動，code_version 會對不上，停止產出：\n{dirty[:300]}")
+    if pull:
+        git("pull", "--ff-only", "--quiet")
+
+
+def git_publish(day: Path, message: str) -> str | None:
+    """commit 並 push 當日紀錄；失敗只回傳錯誤訊息（D-Plan 已產出，不擋上傳）。"""
+    try:
+        git("add", str(day.relative_to(ROOT)))
+        if not git("diff", "--cached", "--name-only"):
+            return None
+        git("commit", "--quiet", "-m", message)
+        git("push", "--quiet")
+        return None
+    except Stop as exc:
+        return str(exc)
+
+
+# ---------------------------------------------------------------- 產出
+
+
+def summary(result: dict, ptr: dict) -> str:
+    rec = json.loads((Path(result["dplan_path"]).parent / "ledger.json").read_text(encoding="utf-8"))
+    lines = [f"交易日 {ptr['trade_date']}（依據 {result['as_of']} 收盤）",
+             f"決策 {result['decisions']} 筆、委託 {result['orders']} 筆、不交易 {result['no_trade']} 筆",
+             f"校正模式 {result['calibration'].get('mode')}，科技類占比 {result['tech_share']:.0%}，"
+             f"Active Share 最低 {result['active_share'].get('min')}",
+             f"持股來源 {rec.get('source')}，版本 {ptr['version']}，{result['code_version']}"]
+    return "\n".join(lines)
+
+
+def is_rehearsal(t: str, mode: str) -> bool:
+    """mode：auto（目標日在開賽前就是演練）、rehearsal、live。auto 讓 10/26 晚上自動切成正式，不靠人記得改設定。"""
+    if mode == "auto":
+        return t < CONTEST[0]
+    return mode == "rehearsal"
+
+
+def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_override=None,
+            runs=None, market=MARKET, cal_root=None, run=None, collect=None, clock_now=clock.now, log=print) -> int:
+    """rehearsal=None 依目標日自動判斷（見 is_rehearsal）。"""
+    target = date.fromisoformat(date_override) if date_override else target_date(now, cal_root)
+    if target is None:
+        log(f"{now:%m/%d %H:%M} 明天不是交易日（或繳交窗口尚未開始），不產出")
+        return 0
+    t = target.isoformat()
+    if rehearsal is None:
+        rehearsal = is_rehearsal(t, "auto")
+    runs = Path(runs or (REHEARSAL if rehearsal else RUNS))
+    if not rehearsal and not (CONTEST[0] <= t <= CONTEST[1]):
+        raise Stop(f"{t} 不在初賽期間 {CONTEST[0]}～{CONTEST[1]}：開賽前請用演練模式", code=0)
+    if submit.ready(t, runs) and not force:
+        log(f"{t} 已有待上傳檔案，略過（--force 重產）")
+        return 0
+    if use_git:
+        git_preflight()                       # 演練也檢查（在 main、乾淨、可 pull），只是不 push
+
+    as_of = expected_as_of(target, cal_root)
+    if not data_ready(as_of, market):
+        log(f"{as_of} 的行情還沒落盤，先補抓一次")
+        if collect is None:
+            from core.data.collect import run_market as collect
+        collect(as_of - timedelta(days=3), as_of, now)
+        if not data_ready(as_of, market):
+            from core.data.collect import MARKET_READY
+            if as_of == now.date() and now.time() < MARKET_READY:
+                raise Stop(f"{t} 的 D-Plan 未產出：{as_of} 的收盤資料 {MARKET_READY:%H:%M} 後才抓得到，"
+                           f"排程 19:30 抓取、19:45 產出", code=0)
+            raise Stop(f"{t} 的 D-Plan 未產出：{as_of} 收盤行情抓不到（資料源異常），下次排程會重試")
+
+    version = f"{now:%H%M}"
+    out_dir = runs / t / "versions" / version
+    if run is None:
+        from run_day import run_day as run
+    try:
+        result = run(t, out_dir=out_dir, runs_dir=runs, quiet=True)
+    except SystemExit as exc:
+        raise Stop(f"{t} run_day 停止：{exc}")
+    except Exception as exc:  # noqa: BLE001 — 任何例外都要推播，不能靜默
+        (out_dir / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+        raise Stop(f"{t} run_day 發生錯誤：{type(exc).__name__}: {exc}")
+    if result["as_of"] != as_of.isoformat():
+        result["alerts"].append(f"依據日 {result['as_of']} 不是預期的 {as_of}（交易所臨時休市？）")
+    (out_dir / "run.json").write_text(json.dumps({**result, "version": version, "rehearsal": rehearsal},
+                                                 ensure_ascii=False, indent=1), encoding="utf-8")
+
+    blocks, warns = submit.preflight(Path(result["dplan_path"]), t, now=clock_now(), cal_root=cal_root)
+    if blocks:
+        raise Stop(f"{t} 版本 {version} 未通過提交前檢查，沒有可上傳的檔案：\n- " + "\n- ".join(blocks))
+    day = runs / t
+    for name in PROMOTE:                      # 帳本接續（LiveLedger）讀當日根目錄：放被指定上傳的那一版
+        if (out_dir / name).exists():
+            shutil.copy2(out_dir / name, day / name)
+    warns = warns + result["alerts"]
+    ptr = json.loads(submit.mark_ready(Path(result["dplan_path"]), t, version, warns, runs).read_text(encoding="utf-8"))
+
+    push_err = None
+    if use_git and not rehearsal:
+        push_err = git_publish(day, f"[run] {t} D-Plan 產出（版本 {version}，{result['code_version']}）")
+    head = ("［演練］" if rehearsal else "") + ("⚠️ D-Plan 已產出，但有警告" if warns else "✅ D-Plan 已產出並通過檢查")
+    text = (f"{head}\n{summary(result, ptr)}\n上傳時段 {ptr['upload_slot']}（截止 {t[5:]} 08:55），只上傳這個檔案。"
+            + ("\n警告：\n- " + "\n- ".join(warns) if warns else "")
+            + (f"\n紀錄 push 失敗（不影響上傳）：{push_err}" if push_err else ""))
+    notify.send(text, day / ptr["file"])
+    log(text)
+    return 1 if warns or push_err else 0
+
+
+# ---------------------------------------------------------------- 早上
+
+
+def remind(now: datetime, runs=RUNS, cal_root=None, log=print) -> int:
+    kw = {} if cal_root is None else {"root": cal_root}
+    t = now.date().isoformat()
+    if not calendar.is_trading_day(now.date(), **kw):
+        return 0
+    ptr = submit.ready(t, runs)
+    if ptr is None:
+        notify.send(f"🚨 今天 {t} 沒有可上傳的 D-Plan，08:55 截止：請立即檢查執行機（logs、data/collect.log）")
+        return 2
+    if submit.submissions(t, runs):
+        return 0
+    text = f"今天 {t} 請在 {ptr['upload_slot']} 上傳這個檔案（截止 08:55），上傳後執行 python -m core.dplan.submit {t} --record"
+    notify.send(text, Path(runs) / t / ptr["file"])
+    log(text)
+    return 0
+
+
+def escalate(now: datetime, runs=RUNS, cal_root=None, log=print) -> int:
+    kw = {} if cal_root is None else {"root": cal_root}
+    t = now.date().isoformat()
+    if not calendar.is_trading_day(now.date(), **kw) or submit.submissions(t, runs):
+        return 0
+    msg = f"🚨 {t} 還沒有上傳紀錄，08:55 截止。已上傳請執行 python -m core.dplan.submit {t} --record"
+    notify.send(msg)
+    log(msg)
+    return 2
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("step", choices=("produce", "remind", "escalate"))
+    ap.add_argument("--mode", choices=("auto", "rehearsal", "live"), default=os.environ.get("RUNNER_MODE", "auto"),
+                    help="auto：目標日在開賽前就演練（預設，可用環境變數 RUNNER_MODE 改）")
+    ap.add_argument("--rehearsal", action="store_true", help="等同 --mode rehearsal")
+    ap.add_argument("--force", action="store_true", help="已有待上傳檔案也重新產出")
+    ap.add_argument("--date", help="指定目標交易日（補產或演練用）")
+    ap.add_argument("--no-git", action="store_true", help="不檢查 git、不 commit／push")
+    args = ap.parse_args(argv)
+    now = clock.now()
+    mode = "rehearsal" if args.rehearsal else args.mode
+    rehearsal = None if mode == "auto" else mode == "rehearsal"
+    try:
+        if args.step == "produce":
+            return produce(now, rehearsal=rehearsal, force=args.force, use_git=not args.no_git,
+                           date_override=args.date)
+        runs = REHEARSAL if is_rehearsal(now.date().isoformat(), mode) else RUNS
+        return (remind if args.step == "remind" else escalate)(now, runs)
+    except Stop as exc:
+        if exc.code:
+            notify.send(("［演練］" if mode == "rehearsal" else "") + f"🚨 {exc}")
+        print(str(exc), file=sys.stderr)
+        return exc.code
+    except calendar.CalendarError as exc:
+        notify.send(f"🚨 交易日曆異常，無法判斷是否要產出：{exc}")
+        print(str(exc), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

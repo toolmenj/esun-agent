@@ -1,0 +1,40 @@
+# 執行機每日排程（tools/scheduler.py 讀取）。時間一律台北時間，不看容器時區。
+#
+# grace：錯過預定時間多久內還要補跑（容器重啟、主機當機後恢復）。
+#   produce 給到 12 小時：只要在繳交截止前，晚產出也比不產出好；它本身可重複執行（已指定待上傳檔案就略過）
+#   提醒類只給很短的時間：過了就沒有意義
+# 每個工作自己負責推播失敗（collect 例外：失敗時結束碼 1，scheduler 代為推播）。
+# 窗口規則見 core/dplan/submit.py：交易日前一日 19:30 ～ 當日 08:55。
+
+jobs:
+  - name: collect-evening
+    at: "19:30"
+    grace_minutes: 180
+    cmd: [python, -m, core.data.collect]
+    notify_on_failure: true
+
+  - name: produce-evening
+    at: "19:45"
+    grace_minutes: 720
+    cmd: [python, tools/daily.py, produce]
+
+  - name: collect-morning
+    at: "07:15"
+    grace_minutes: 60
+    cmd: [python, -m, core.data.collect]
+    notify_on_failure: true
+
+  - name: produce-morning          # 補跑：前一晚失敗或執行機沒開時，早上再產一次（已有就略過）
+    at: "07:20"
+    grace_minutes: 60
+    cmd: [python, tools/daily.py, produce]
+
+  - name: remind
+    at: "07:25"
+    grace_minutes: 30
+    cmd: [python, tools/daily.py, remind]
+
+  - name: escalate
+    at: "08:40"
+    grace_minutes: 10
+    cmd: [python, tools/daily.py, escalate]

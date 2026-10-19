@@ -16,3 +16,6 @@ logs/runs/*/snapshot_data/
 logs/dryrun/
 logs/smoke/
 logs/dryrun_state*.json
+
+# 開賽前的每日流程演練（tools/daily.py --rehearsal），不是正式稽核證據
+logs/rehearsal/
