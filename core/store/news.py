@@ -15,24 +15,16 @@
 import json
 import os
 from datetime import date, timedelta
-from functools import lru_cache
 from pathlib import Path
-
-import yaml
 
 from core.contracts import NewsItem
 from core.data import disposition, mops
+from core.data.universe import universe  # noqa: F401  （collect 與測試沿用 store.universe）
 
 ROOT = Path(__file__).resolve().parents[2]
 NEWS = ROOT / "data" / "news"
 KINDS = ("mops", "mops_openapi", "disposition")
 DISPOSITION_SPAN = 7   # 與 collect 的分段長度一致：某日公布的處置，必定在之後 7 天內的某一檔裡
-
-
-@lru_cache(maxsize=1)
-def universe() -> frozenset[str]:
-    data = yaml.safe_load((ROOT / "rules" / "universe.yaml").read_text(encoding="utf-8"))
-    return frozenset(t["ticker"] for t in data["tickers"])
 
 
 def path_for(kind: str, d: date | str, root=NEWS) -> Path:

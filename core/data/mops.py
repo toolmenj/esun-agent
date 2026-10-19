@@ -12,12 +12,15 @@
 可直接開啟查證，也讓 D-Plan 組裝時每則證據各自成為一個 source（build.py 以 url 去重）。
 """
 
+import io
 import re
 from datetime import date
 from html.parser import HTMLParser
 
+import pandas as pd
+
 from core.contracts import NewsItem
-from core.data.http import get_json, hms, now_ts, post_text, roc_date
+from core.data.http import get_bytes, get_json, hms, now_ts, num, post_text, roc_date
 
 T05ST02 = "https://mopsov.twse.com.tw/mops/web/ajax_t05st02"
 DETAIL = ("https://mopsov.twse.com.tw/mops/web/ajax_t05st01?firstin=1&off=1&step=2"
@@ -152,5 +155,53 @@ def to_news_item(it: dict, fetched_at: str) -> NewsItem:
     )
 
 
-def fetch_monthly_revenue(year, month):
-    raise NotImplementedError
+# ---------------------------------------------------------------- 月營收
+
+REVENUE = "https://mopsov.twse.com.tw/nas/t21/{market}/t21sc03_{roc}_{month}_{page}.html"
+REVENUE_PAGES = (("sii", 0), ("sii", 1), ("otc", 0), ("otc", 1))   # _0 國內公司、_1 外國公司（KY 股在這頁）
+
+
+def default_available_from(year: int, month: int) -> str:
+    """法定公告期限（次月 10 日）的次日。查不到實際公布日時一律用這天，寧可晚用不可早用。"""
+    return date(year + (month == 12), month % 12 + 1, 11).isoformat()
+
+
+def parse_revenue_page(content: bytes, tickers) -> dict:
+    """月營收彙總頁（Big5）→ {代號: {revenue 千元, mom_pct, yoy_pct}}。不是表格頁時拋 RuntimeError。"""
+    text = content.decode("big5", errors="ignore")
+    if "<table" not in text.lower():
+        raise RuntimeError("月營收頁沒有表格（可能被擋或改版）")
+    try:
+        tables = pd.read_html(io.StringIO(text))
+    except Exception as exc:                       # lxml 的解析錯誤不是 ValueError，統一轉成 RuntimeError
+        raise RuntimeError(f"月營收頁解析失敗：{exc}") from exc
+    out = {}
+    for t in tables:
+        if t.shape[1] < 10 or t.shape[0] < 1:
+            continue
+        for _, row in t.iterrows():
+            code = str(row.iloc[0]).strip()
+            if code in tickers:
+                out[code] = {"revenue": num(row.iloc[2]), "mom_pct": num(row.iloc[5]), "yoy_pct": num(row.iloc[6])}
+    return out
+
+
+def fetch_monthly_revenue(year: int, month: int, tickers) -> dict:
+    """某月份的月營收彙總（上市、上櫃、國內、外國四頁）。
+
+    回傳 {"period", "available_from"（法定期限次日）, "rows", "empty_pages"}；前三項格式與研究資料相同。
+    公布期間（次月 1–10 日）抓到的是「目前已公布」的公司，之後再抓會更多。
+    頁面不存在（404）略過；回應成功但內容空白的頁面記在 empty_pages（實測 2026-04 上櫃外國公司頁即是如此，
+    交易所端缺資料，重抓也一樣），不讓單一頁面擋住整個月份。
+    """
+    rows, empty = {}, []
+    for market, page in REVENUE_PAGES:
+        content = get_bytes(REVENUE.format(market=market, roc=year - 1911, month=month, page=page))
+        if content is None:
+            continue
+        if not content.strip():
+            empty.append(f"{market}_{page}")
+            continue
+        rows.update(parse_revenue_page(content, tickers))
+    return {"period": f"{year}-{month:02d}", "available_from": default_available_from(year, month),
+            "rows": rows, "empty_pages": empty}

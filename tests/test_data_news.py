@@ -136,12 +136,12 @@ def test_collect_fallback_and_skip_complete(tmp_path, monkeypatch, t05st02):
                                     None, "2026-10-15T20:00:00+08:00", "openapi"))
     monkeypatch.setattr(disposition, "fetch_disposition", lambda lo, hi: [])
 
-    errors = collect.run(date(2026, 10, 15), date(2026, 10, 15), root=tmp_path, log=lambda *a: None)
+    errors = collect.run_news(date(2026, 10, 15), date(2026, 10, 15), root=tmp_path, log=lambda *a: None)
     assert calls == [date(2026, 10, 14), date(2026, 10, 15)]             # 連同前一天的頁面
     assert len(errors) == 1 and "2026-10-14" in errors[0]
     assert store.read("mops_openapi", date(2026, 10, 15), tmp_path)["items"][0]["ticker"] == "3406"
     assert store.read("disposition", date(2026, 10, 15), tmp_path)["query_start"] == "2026-10-09"   # 近 7 天
 
     calls.clear()
-    collect.run(date(2026, 10, 15), date(2026, 10, 15), root=tmp_path, log=lambda *a: None)
+    collect.run_news(date(2026, 10, 15), date(2026, 10, 15), root=tmp_path, log=lambda *a: None)
     assert calls == [date(2026, 10, 14)]                                 # 10/15 已在當日結束後抓過，略過
