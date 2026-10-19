@@ -4,6 +4,7 @@
     python tools/daily.py produce --rehearsal     # 強制演練：寫 logs/rehearsal/，不碰正式紀錄、不 push
     python tools/daily.py remind                  # 07:20：今天要上傳哪個檔案（再傳一次檔案）
     python tools/daily.py escalate                # 08:40：今天還沒有上傳紀錄就緊急告警
+    python tools/daily.py heartbeat               # 12:00：報平安（沒收到就代表執行機掛了）
 
 設計（workflow/daily.yaml、fallback.yaml）：
 - 目標交易日：現在早於今天 08:55 且今天是交易日 → 今天（補跑）；否則明天是交易日 → 明天；否則不產出。
@@ -243,9 +244,32 @@ def escalate(now: datetime, runs=RUNS, cal_root=None, log=print) -> int:
     return 2
 
 
+def heartbeat(now: datetime, runs=RUNS, market=MARKET, cal_root=None, mode="auto", log=print) -> int:
+    """每天中午報平安：執行機掛掉時就收不到這則，週末也送（不會和「週五本來就不產出」混淆）。"""
+    def latest(folder, pattern):
+        files = sorted(Path(folder).glob(pattern))
+        return files[-1].stem if files else "無"
+    target = target_date(now, cal_root)
+    lines = [f"💓 執行機正常 {now:%m/%d %H:%M}",
+             f"最新行情 {latest(Path(market) / 'daily', '*.json')}，最新重訊 {latest(ROOT / 'data' / 'news' / 'mops', '*.json')}",
+             f"下一份 D-Plan：{target or '明天不是交易日'}"
+             + (f"（{'演練' if is_rehearsal(target.isoformat(), mode) else '正式'}，今晚 19:45 產出）" if target else ""),
+             f"LLM 事件否決：{'開啟' if llm_enabled() else '關閉'}"]
+    kw = {} if cal_root is None else {"root": cal_root}
+    if calendar.is_trading_day(now.date(), **kw):
+        t = now.date().isoformat()
+        r = REHEARSAL if is_rehearsal(t, mode) else Path(runs)
+        lines.append(f"今天 {t[5:]}：" + ("已有上傳紀錄" if submit.submissions(t, r)
+                                          else "已指定檔案、尚無上傳紀錄" if submit.ready(t, r) else "沒有指定檔案"))
+    text = "\n".join(lines)
+    notify.send(text)
+    log(text)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("step", choices=("produce", "remind", "escalate"))
+    ap.add_argument("step", choices=("produce", "remind", "escalate", "heartbeat"))
     ap.add_argument("--mode", choices=("auto", "rehearsal", "live"), default=os.environ.get("RUNNER_MODE", "auto"),
                     help="auto：目標日在開賽前就演練（預設，可用環境變數 RUNNER_MODE 改）")
     ap.add_argument("--rehearsal", action="store_true", help="等同 --mode rehearsal")
@@ -260,6 +284,8 @@ def main(argv=None):
         if args.step == "produce":
             return produce(now, rehearsal=rehearsal, force=args.force, use_git=not args.no_git,
                            date_override=args.date)
+        if args.step == "heartbeat":
+            return heartbeat(now, mode=mode)
         runs = REHEARSAL if is_rehearsal(now.date().isoformat(), mode) else RUNS
         return (remind if args.step == "remind" else escalate)(now, runs)
     except Stop as exc:

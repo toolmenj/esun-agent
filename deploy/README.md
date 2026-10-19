@@ -1,94 +1,120 @@
-# 執行機部署（實驗室伺服器 Docker 容器）
+# 執行機部署
 
 執行機每天自動：抓資料 → 產出明天的 D-Plan → 把關 → 指定要上傳的那一個檔案 → push 紀錄 → Telegram 傳檔。
 人只需要在交易日早上把 Telegram 收到的檔案上傳到競技場（`workflow/submit_sop.md`）。
 
 | 時間（台北） | 工作 | 做什麼 |
 |---|---|---|
-| 19:30 | collect-evening | 抓當天收盤行情、三大法人、除權息、月營收、重訊、處置股 |
-| 19:45 | produce-evening | 明天是交易日 → 產出明天的 D-Plan，Telegram 傳檔 |
 | 07:15 | collect-morning | 補前一晚 17:30 以後的重訊 |
 | 07:20 | produce-morning | 前一晚沒產出時補產（已有就略過） |
 | 07:25 | remind | 今天要上傳的檔案再傳一次 |
 | 08:40 | escalate | 今天還沒有上傳紀錄 → 緊急告警（截止 08:55） |
+| 12:00 | heartbeat | 報平安；**哪天沒收到，就是執行機停了** |
+| 19:30 | collect-evening | 抓當天收盤行情、三大法人、除權息、月營收、重訊、處置股 |
+| 19:45 | produce-evening | 明天是交易日 → 產出明天的 D-Plan，Telegram 傳檔 |
 
-排程在 `deploy/schedule.yaml`；容器內由 `tools/scheduler.py` 依台北時間執行，容器重啟後會補跑錯過的工作。
+排程在 `deploy/schedule.yaml`，由 `tools/scheduler.py` 依台北時間執行（不看機器時區），重啟後會補跑錯過的工作。
+
+兩種部署方式擇一：
+
+- **A. 一般 Linux（實驗室：SSH 進去的 Ubuntu 容器）**：直接用 Python 虛擬環境執行，下面的步驟
+- B. 有 Docker 的主機：`deploy/Dockerfile`、`docker-compose.yml`（見最下方）
 
 ## 前置需求
 
-- Docker 與 compose plugin（`docker compose version`）
+- Ubuntu 22.04 以上，Python **3.11 以上**（建議 3.12；Ubuntu 24.04 內建 3.12）、git、curl、
+  **libgomp1**（LightGBM 需要；沒有它選股模型每天都會失敗，`setup.sh` 會檢查）
 - 對外連線：`www.twse.com.tw`、`openapi.twse.com.tw`、`www.tpex.org.tw`、`mopsov.twse.com.tw`、
   `www.moneydj.com`、`github.com`、`api.telegram.org`
-- GitHub push 權限（二選一）：
-  - **建議：deploy key**。主機上 `ssh-keygen -t ed25519 -f /srv/esun-secrets/deploy_key -N ""`，
-    把 `deploy_key.pub` 交給隊長加到 repo → Settings → Deploy keys，勾選 **Allow write access**。
-    只對這個 repo 有效；fine-grained token 無法限定在別人個人帳號下的 repo，所以不用 token。
-  - 備案：classic token（`repo` 權限，範圍較大），填 `.env` 的 `GITHUB_TOKEN`
+- GitHub push 權限：**repo 的 deploy key**（只對這個 repo 有寫入權；fine-grained token 無法限定在別人個人帳號下的 repo）
 
-## 部署步驟
+## A. 一般 Linux 部署
 
-以下都在主機 repo 根目錄執行。先定義一個縮寫：
+**1. 安裝系統套件**（容器內通常是 root，不需要 sudo）
 
 ```bash
-dc() { docker compose --env-file .env -f deploy/docker-compose.yml "$@"; }
+apt-get update && apt-get install -y git curl ca-certificates python3 python3-venv tzdata libgomp1 procps
 ```
 
-**1. 取得程式碼（固定在 main）**：repo 是 private，用 deploy key clone（隊長加好 key 之後）
+**2. deploy key**
 
 ```bash
-sudo mkdir -p /srv/esun-agent && sudo chown "$USER:$USER" /srv/esun-agent
-GIT_SSH_COMMAND="ssh -i /srv/esun-secrets/deploy_key -o IdentitiesOnly=yes"   git clone git@github.com:toolmenj/esun-agent.git /srv/esun-agent
-cd /srv/esun-agent
-git config core.hooksPath .githooks
-git config core.sshCommand "ssh -i /srv/esun-secrets/deploy_key -o IdentitiesOnly=yes"
-cp deploy/.env.example .env && chmod 600 .env
-sed -i "s/^RUNNER_UID=.*/RUNNER_UID=$(id -u)/; s/^RUNNER_GID=.*/RUNNER_GID=$(id -g)/" .env
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+ssh-keygen -t ed25519 -f ~/.ssh/esun_deploy_key -N "" -C "esun-runner@lab"
+cat ~/.ssh/esun_deploy_key.pub
 ```
 
-**2. 建置映像並做冒煙測試**
+把 `.pub` 那一行交給隊長：repo → Settings → Deploy keys → Add deploy key，勾選 **Allow write access**。
+沒有 `.pub` 的檔案是私鑰，不給任何人。
+
+**3. 取得程式碼（固定在 main）**
 
 ```bash
-dc build
-dc run --rm runner date                                   # 應顯示 CST（台北時間）
-dc run --rm runner python -m pytest tests/ -q             # 全部通過
-dc run --rm runner python -m core.data.collect --only market --start 2026-10-14   # 交易所連線
+export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/esun_deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+git clone git@github.com:toolmenj/esun-agent.git ~/esun-agent
+cd ~/esun-agent
+git config core.sshCommand "ssh -i $HOME/.ssh/esun_deploy_key -o IdentitiesOnly=yes"
 ```
 
-**3. Telegram**
-
-向 @BotFather 送出 `/newbot` 取得 token，填入 `.env` 的 `TELEGRAM_BOT_TOKEN`；對 bot 傳一句話，然後：
+**4. 初始化**（建立 `.venv`、安裝套件、設定 git、建立 `.env`）
 
 ```bash
-dc run --rm runner python -m core.ops.notify --whoami     # 印出 TELEGRAM_CHAT_ID=...，填入 .env
-dc run --rm runner python -m core.ops.notify --test       # 手機應收到測試訊息
+bash deploy/setup.sh
+.venv/bin/python -m pytest tests/ -q
 ```
 
-**4. 回補歷史（約 1 小時，中斷後重跑會續抓）**
+**5. Telegram**：向 @BotFather `/newbot` 取得 token，填入 `.env` 的 `TELEGRAM_BOT_TOKEN`；對 bot（或有 bot 的群組）傳一句話，然後：
 
 ```bash
-dc run --rm runner python -m core.data.collect --start 2026-01-02
-dc run --rm runner python -m core.data.collect --only news --start 2026-04-01
+set -a; . ./.env; set +a
+.venv/bin/python -m core.ops.notify --whoami      # 印出 TELEGRAM_CHAT_ID=...，填入 .env
+set -a; . ./.env; set +a
+.venv/bin/python -m core.ops.notify --test        # 手機應收到測試訊息
 ```
 
-**5. 啟動**
+**6. 回補歷史**（約 1 小時，中斷後重跑會續抓；`nohup` 讓登出 SSH 也不中斷）
 
 ```bash
-dc up -d
-docker logs -f esun-runner                                # 應看到「排程啟動」，手機也會收到
-dc exec runner python tools/scheduler.py --list           # 今天各工作狀態
+nohup sh -c '.venv/bin/python -m core.data.collect --start 2026-01-02 && .venv/bin/python -m core.data.collect --only news --start 2026-04-01' > data/backfill.log 2>&1 &
+tail -f data/backfill.log
 ```
 
-## 日常
+**7. 啟動**
 
-- **看狀態**：`docker logs --tail 100 esun-runner`、`data/scheduler/<日期>.log`、`data/collect.log`
-- **立刻跑一次某個工作**：`dc exec runner python tools/scheduler.py --once produce-evening`
-- **更新程式**：不用手動；每次產出前會 `git pull --ff-only`。`requirements.txt` 有變動時要重建：`dc build && dc up -d`
-- **記錄人工上傳**：`dc exec runner python -m core.dplan.submit <交易日> --record --note "競技場顯示成功"`
-- **停止**：`dc down`
+```bash
+bash deploy/start.sh       # 背景執行，登出也繼續；手機會收到「執行機排程已啟動」
+bash deploy/status.sh      # 排程是否在跑、今天各工作狀態、最近紀錄
+```
+
+### 日常
+
+| 要做什麼 | 指令 |
+|---|---|
+| 看狀態 | `bash deploy/status.sh` |
+| 立刻跑一次某個工作 | `set -a; . ./.env; set +a; .venv/bin/python tools/scheduler.py --once produce-evening` |
+| 記錄人工上傳 | `.venv/bin/python -m core.dplan.submit <交易日> --record --note "競技場顯示成功"` |
+| 停止／重新啟動 | `bash deploy/stop.sh`、`bash deploy/start.sh` |
+| 更新程式 | 不用手動：每次產出前會 `git pull --ff-only`。`requirements.txt` 有變動時：`bash deploy/setup.sh` 後 `stop` 再 `start` |
+
+**容器重啟後**：容器沒有 systemd，排程不會自己起來，要再執行一次 `bash deploy/start.sh`（錯過的工作會在時限內補跑）。
+每天 12:00 的心跳就是用來發現這件事：沒收到就登入檢查。
 
 ## 規則（協作規範）
 
 - 這台是唯一的執行機：其他人不得執行 `tools/daily.py`（正式模式）或提交
-- 主機上的 `/srv/esun-agent` 不可手動改程式、不可切分支：工作目錄不乾淨或不在 main 時，產出會停止並告警
+- 執行機上的 repo 不可手動改程式、不可切分支：工作目錄不乾淨或不在 main 時，產出會停止並告警
 - 正式紀錄 `logs/runs/<日期>/` 由執行機 commit 並 push 到 main；開賽前的演練寫 `logs/rehearsal/`（不進 git）
-- 模式 `RUNNER_MODE=auto`：目標交易日在開賽日（`config/settings.yaml` 的 `contest.start_date`）之前自動演練，之後自動正式
+- `RUNNER_MODE=auto`：目標交易日在開賽日（`config/settings.yaml` 的 `contest.start_date`）之前自動演練，之後自動正式
+- `RUNNER_LLM=1`：LLM 事件否決（需要 `ANTHROPIC_API_KEY`；失敗時當天不調整、照常產出並告警）
+
+## B. 有 Docker 的主機
+
+```bash
+dc() { docker compose --env-file .env -f deploy/docker-compose.yml "$@"; }
+cp deploy/.env.example .env && chmod 600 .env     # RUNNER_UID/GID 填 id -u / id -g，DEPLOY_KEY_PATH 填私鑰路徑
+dc build && dc run --rm runner python -m pytest tests/ -q
+dc up -d && docker logs -f esun-runner
+```
+
+映像只固定執行環境（Python 3.12.9 與套件，凍結在 `/opt/pip-freeze.txt`），程式碼掛載主機上的 repo；
+`entrypoint.sh` 以 deploy key（`/run/secrets/deploy_key`）設定 push。其餘指令在前面加 `dc run --rm runner` 即可。

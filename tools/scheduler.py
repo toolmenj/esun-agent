@@ -102,8 +102,10 @@ def tick(jobs, now, state, state_dir=STATE_DIR, runner=run_job) -> list[str]:
             continue
         if status == "missed":
             _log(f"⚠ {job['name']} 今天 {job['at']} 錯過且超過補跑時限，略過", state_dir)
+            state[job["name"] + "#result"] = "錯過（超過補跑時限）"
         else:
-            runner(job, state_dir)
+            code = runner(job, state_dir)
+            state[job["name"] + "#result"] = f"已執行，結束碼 {code}"
         state[job["name"]] = now.date().isoformat()
         save_state(state, state_dir)
         handled.append(job["name"])
@@ -124,7 +126,9 @@ def main(argv=None):
     if args.list:
         now, state = clock.now(), load_state()
         for j in jobs:
-            print(f"{j['at']}  {j['name']:<18} {due(j, now, state) or ('今天已執行' if state.get(j['name']) == now.date().isoformat() else '未到')}")
+            done_today = state.get(j["name"]) == now.date().isoformat()
+            label = state.get(j["name"] + "#result", "已處理") if done_today else {"run": "到期，待執行", "missed": "錯過"}.get(due(j, now, state), "未到")
+            print(f"{j['at']}  {j['name']:<18} {label}")
         return 0
     if args.once:
         job = next((j for j in jobs if j["name"] == args.once), None)

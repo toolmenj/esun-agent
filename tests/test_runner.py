@@ -304,3 +304,12 @@ def test_run_job_notifies_on_failure(tmp_path, monkeypatch):
     assert scheduler.run_job(job, tmp_path) == 1
     assert "collect-evening" in sent[0] and "TWSE 被擋" in sent[0]
     assert "TWSE 被擋" in next(tmp_path.glob("*.log")).read_text(encoding="utf-8")
+
+
+def test_heartbeat(env, cal):
+    (env["market"] / "daily" / "20261023.json").write_text("{}", encoding="utf-8")
+    daily.heartbeat(at(10, 24, 12, 0), env["runs"], env["market"], cal, log=lambda *a: None)
+    text = env["sent"][-1][0]
+    assert "執行機正常" in text and "20261023" in text and "明天不是交易日" in text   # 週六中午
+    daily.heartbeat(at(10, 26, 12, 0), env["runs"], env["market"], cal, log=lambda *a: None)
+    assert "2026-10-27（正式" in env["sent"][-1][0]                                 # 10/26 中午：今晚產出第一份正式
