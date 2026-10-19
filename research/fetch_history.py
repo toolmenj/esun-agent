@@ -157,10 +157,12 @@ def main():
     ap.add_argument("--start", default="2026-03-02")
     ap.add_argument("--end", default=date.today().isoformat())
     ap.add_argument("--revenue-from", default="2025-01")
+    ap.add_argument("--out", default=str(OUT), help="輸出資料夾（不同期間且中間有斷層時分開存）")
     args = ap.parse_args()
+    out = Path(args.out)
     tickers = universe()
 
-    rev_dir = OUT / "revenue"
+    rev_dir = out / "revenue"
     rev_dir.mkdir(parents=True, exist_ok=True)
     y, m = map(int, args.revenue_from.split("-"))
     end = date.fromisoformat(args.end)
@@ -177,12 +179,12 @@ def main():
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
 
     ex = fetch_exrights(date.fromisoformat(args.start), end, tickers)
-    old = OUT / "exrights.json"
+    old = out / "exrights.json"
     merged = {(e["date"], e["ticker"]): e for e in (json.loads(old.read_text(encoding="utf-8")) if old.exists() else []) + ex}
     old.write_text(json.dumps(sorted(merged.values(), key=lambda e: (e["date"], e["ticker"])), ensure_ascii=False), encoding="utf-8")
     print(f"除權息紀錄 {len(ex)} 筆（累計 {len(merged)} 筆）", flush=True)
 
-    day_dir = OUT / "daily"
+    day_dir = out / "daily"
     day_dir.mkdir(parents=True, exist_ok=True)
     d = date.fromisoformat(args.start)
     while d <= end:

@@ -74,7 +74,7 @@ python tools/gen_prospectus.py             # 產出 logs/prospectus/submission.d
 **每日執行（目前可用的端到端版本）**：
 
 ```bash
-python research/fetch_history.py --start <近 10 日> --end <今天>   # 補抓到前一交易日的資料（暫代 Part A 資料層）
+python -m core.data.collect                                     # Part A 資料層：行情、法人、除權息、月營收、重訊、處置股（首次先加 --start 2026-01-02 回補）
 python tools/run_day.py --date <交易日>                          # 選股 → 組合 → D-Plan → 官方驗證 → logs/runs/<交易日>/
 python tools/run_day.py --date <交易日> --llm                    # 另啟用 LLM 事件否決（呼叫 API）
 python tools/run_day.py --start 2026-09-01 --days 24 --simulate  # 歷史空跑（寫 logs/dryrun/，不進版控）
@@ -102,8 +102,18 @@ L6 維運   workflow/       三段式排程、自動選版、提交與回執
 - ETF 說明書產生器：`tools/gen_prospectus.py`，用 structured outputs 取得三欄位，
   程式檢查官方字數、名稱格式、因子與產業錨點覆蓋，不合格回饋重寫，最多 3 輪
 - 量化模型：M1–M4，方法與驗證數字待補
-- 外部資料源與 `authority` 分類對應表：待補
-- 新聞類來源一律送 web.archive.org 存檔並填入 `archive_url`
+- 外部資料源（全部是交易所與公開資訊觀測站的官方公開資料，細節見 `core/data/README.md`）：
+
+  | 資料 | 來源 | authority |
+  |---|---|---|
+  | 日行情、三大法人、除權除息 | TWSE（上市 100 檔）、TPEx（上櫃 50 檔） | `twse` / `tpex` |
+  | 月營收、重大訊息 | 公開資訊觀測站（MOPS） | `mops` |
+  | 處置股公告 | TWSE、TPEx | `twse` / `tpex` |
+  | 主動型 ETF 前 10 大持股（Active Share） | MoneyDJ | `vendor` |
+
+  每筆資料記錄發布時間與抓取時間，讀取時依時點過濾；每份市場快照帶 `snapshot_hash`（到該日為止全部原始輸入的鏈式 sha256）。
+  重訊與處置公告的 `url` 指向官方單則原文，不需另外存檔
+- 新聞類（`media`）來源一律送 web.archive.org 存檔並填入 `archive_url`（目前未使用新聞媒體）
 
 ## 五、Agent 自主決策機制
 

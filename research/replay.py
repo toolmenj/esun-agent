@@ -54,10 +54,12 @@ def targets(rank: pd.Series, held=(), buffer: int = 0) -> dict[str, tuple[str, f
     return out
 
 
-def run(start=None, end=None, data_from=None, buffer=0, every=1, band=BAND, band_on_rebalance_only=False, params=None, scores=None, invest_scale=None):
-    """scores：{date: Series(ticker → 分數)}，給了就用它選股（例如機器學習預測），不用五因子綜合分數。"""
-    snaps = [s for s in load_snapshots() if not data_from or s.date >= data_from]   # 資料須連續，不可跨斷層
-    revenue = load_revenue()
+def run(start=None, end=None, data_from=None, buffer=0, every=1, band=BAND, band_on_rebalance_only=False, params=None, scores=None, invest_scale=None, data_dir=None):
+    """scores：{date: Series(ticker → 分數)}，給了就用它選股（例如機器學習預測），不用五因子綜合分數。
+    data_dir：研究資料夾（預設 data/research；空頭壓力測試用 data/research_2022）。"""
+    kw = {"data": data_dir} if data_dir else {}
+    snaps = [s for s in load_snapshots(**kw) if not data_from or s.date >= data_from]   # 資料須連續，不可跨斷層
+    revenue = load_revenue(**kw)
     p = panels(snaps)
     close, vwap = p["close"], vwap_panel(snaps)
     params = params or load_params()

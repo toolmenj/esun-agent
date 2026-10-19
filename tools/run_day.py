@@ -6,7 +6,7 @@
     python tools/run_day.py --date 2026-10-14 --llm                 # 啟用 LLM 事件否決（會呼叫 API）
 
 這是 Part D 的端到端骨架：
-- 資料：先用 research/ 的研究資料（價格已還原除權息）；Part A 的 core/data/ 完成後換掉 load_history()
+- 資料：Part A 正式資料層（core/store/snapshot.py，先跑 python -m core.data.collect）；--data research 改讀研究資料
 - 帳本：正式執行以 GET /api/portfolio/holdings/ 為準（core/ledger/settlement.LiveLedger，失敗走保守持股並告警）；
         --simulate 由 SimLedger 扮演主辦方模擬成交，帳本在 logs/dryrun_state.json
 - 組合：core/portfolio/construct.plan_trades（目標組合 → 再平衡 → 產業占比 → Active Share → 合規預檢）
@@ -51,9 +51,16 @@ def code_version():
     return "git:" + git("rev-parse", "--short", "HEAD") + ("-dirty" if git("status", "--porcelain", "--untracked-files=no") else "")
 
 
-def load_history():
-    from research.load import load_snapshots
-    return load_snapshots()
+def load_history(source="market"):
+    """market：Part A 正式資料層（data/market/）；research：研究資料（data/research/），兩者格式相同。"""
+    if source == "research":
+        from research.load import load_snapshots
+        return load_snapshots()
+    from core.store.snapshot import load_snapshots
+    snaps = load_snapshots()
+    if not snaps:
+        raise SystemExit("data/market/ 沒有行情資料：先執行 python -m core.data.collect --start <起日>（或改用 --data research）")
+    return snaps
 
 
 def stock_facts(history, tickers) -> dict[str, dict[str, float]]:
@@ -197,13 +204,14 @@ def main():
     ap.add_argument("--simulate", action="store_true", help="以當日均價模擬成交並更新模擬帳本（歷史空跑）")
     ap.add_argument("--state", default=str(SIM_LEDGER), help="--simulate 的模擬結算帳本路徑")
     ap.add_argument("--fresh", action="store_true", help="--simulate 前清空模擬帳本，從全現金開始")
+    ap.add_argument("--data", choices=("market", "research"), default="market", help="資料來源（預設 Part A 正式資料層）")
     args = ap.parse_args()
     ledger = None
     if args.simulate:
         ledger = SimLedger(Path(args.state))
         if args.fresh:
             Path(args.state).unlink(missing_ok=True)
-    snaps = load_history()
+    snaps = load_history(args.data)
     dates = [s.date for s in snaps]
     if args.start:
         todo = [d for d in dates if d >= args.start][:args.days]
