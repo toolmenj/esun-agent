@@ -1,0 +1,244 @@
+"""Part D：台北時鐘、交易日曆、提交前把關與上傳紀錄、每日主流程、推播。全部離線。
+
+交易日曆 fixture 是 2026-10 抓的 TWSE 官方休市表；D-Plan 用官方正例（TEAM_042、2026-10-27）。
+"""
+import json
+import shutil
+import sys
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import daily  # noqa: E402
+from core.data import calendar  # noqa: E402
+from core.dplan import submit  # noqa: E402
+from core.ops import clock, notify  # noqa: E402
+
+FIX = Path(__file__).parent / "fixtures" / "data"
+GOLDEN = Path(__file__).parent / "golden" / "D-Plan_TEAM_042_2026-10-27.json"
+HOLIDAYS = json.loads((FIX / "twse_holiday_schedule.json").read_text(encoding="utf-8"))
+
+
+def at(m, d, h=0, mi=0):
+    return datetime(2026, m, d, h, mi, tzinfo=clock.TPE)
+
+
+@pytest.fixture
+def cal(tmp_path):
+    """日曆快取目錄：用 fixture 建好快取，之後的呼叫不連網。"""
+    root = tmp_path / "calendar"
+    calendar.closed_days(2026, root, fetch=lambda: HOLIDAYS)
+    return root
+
+
+# ---------------------------------------------------------------- 時鐘與日曆
+
+
+def test_clock_is_taipei():
+    assert clock.now().utcoffset() == timedelta(hours=8)
+    assert clock.now_ts().endswith("+08:00")
+
+
+def test_holiday_table_keeps_trading_days(cal):
+    closed = calendar.closed_days(2026, cal)
+    assert "2026-10-26" in closed and "2026-02-12" in closed                # 光復節補假、春節前只辦交割
+    assert "2026-01-02" not in closed and "2026-02-11" not in closed        # 表上的「開始交易日」「最後交易日」照常交易
+    assert not calendar.is_trading_day(date(2026, 10, 26), cal)
+    assert calendar.next_trading_day(date(2026, 10, 23), cal) == date(2026, 10, 27)
+    days = calendar.trading_days(date(2026, 10, 27), date(2026, 11, 27), cal)
+    assert len(days) == 24                                                  # 初賽 24 個交易日
+
+
+def test_calendar_cache_fallback(tmp_path):
+    root = tmp_path / "cal"
+    with pytest.raises(calendar.CalendarError):                             # 沒有快取又抓不到 → 拋錯
+        calendar.closed_days(2026, root, fetch=lambda: (_ for _ in ()).throw(RuntimeError("斷網")))
+    calendar.closed_days(2026, root, fetch=lambda: HOLIDAYS)
+    stale = json.loads((root / "holidays_2026.json").read_text(encoding="utf-8"))
+    stale["fetched_at"] = "2026-01-01T00:00:00+08:00"                       # 快取過期但抓不到 → 用舊快取
+    (root / "holidays_2026.json").write_text(json.dumps(stale), encoding="utf-8")
+    assert "2026-10-26" in calendar.closed_days(2026, root, fetch=lambda: (_ for _ in ()).throw(RuntimeError("斷網")))
+
+
+# ---------------------------------------------------------------- 提交前把關
+
+
+@pytest.fixture
+def day(tmp_path, monkeypatch):
+    """官方正例當作系統產出：logs/runs/2026-10-27/versions/1945/。"""
+    monkeypatch.setattr(submit, "team_id", lambda: "TEAM_042")
+    v = tmp_path / "runs" / "2026-10-27" / "versions" / "1945"
+    v.mkdir(parents=True)
+    shutil.copy(GOLDEN, v / GOLDEN.name)
+    (v / "findings.json").write_text("[]", encoding="utf-8")
+    return v
+
+
+def test_window_starts_previous_calendar_day():
+    opened, closes = submit.window("2026-10-27")
+    assert opened == at(10, 26, 19, 30) and closes == at(10, 27, 8, 55)
+    assert submit.window("2026-11-02")[0] == at(11, 1, 19, 30)                # 週一的窗口從週日晚上開始
+
+
+def test_preflight_passes_official_positive(day, cal):
+    blocks, warns = submit.preflight(day / GOLDEN.name, "2026-10-27", now=at(10, 27, 8, 0), cal_root=cal)
+    assert blocks == [] and warns == []
+
+
+def test_preflight_blocks(day, cal, monkeypatch):
+    f = day / GOLDEN.name
+    assert any("截止" in b for b in submit.preflight(f, "2026-10-27", now=at(10, 27, 9, 0), cal_root=cal)[0])
+    assert any("run_completed_at" in b for b in submit.preflight(f, "2026-10-27", now=at(10, 27, 7, 0), cal_root=cal)[0])
+    assert any("檔名" in b for b in submit.preflight(f, "2026-10-28", now=at(10, 27, 8, 0), cal_root=cal)[0])
+    monkeypatch.setattr(submit, "team_id", lambda: "TEAM_11105")
+    assert any("team_id" in b for b in submit.preflight(f, "2026-10-27", now=at(10, 27, 8, 0), cal_root=cal)[0])
+
+
+def test_preflight_findings_levels(day, cal):
+    f = day / GOLDEN.name
+    (day / "findings.json").write_text(json.dumps([{"level": "WARN", "code": "C2", "message": "現金比例超過 25%"}]), encoding="utf-8")
+    blocks, warns = submit.preflight(f, "2026-10-27", now=at(10, 27, 8, 0), cal_root=cal)
+    assert blocks == [] and "C2" in warns[0]                               # 警告照樣上傳（不交也記警告）
+    (day / "findings.json").write_text(json.dumps([{"level": "REJECT", "code": "C1", "message": "schema"}]), encoding="utf-8")
+    assert submit.preflight(f, "2026-10-27", now=at(10, 27, 8, 0), cal_root=cal)[0]
+    (day / "findings.json").unlink()
+    assert any("findings.json" in b for b in submit.preflight(f, "2026-10-27", now=at(10, 27, 8, 0), cal_root=cal)[0])
+
+
+def test_mark_ready_and_record_upload(day):
+    runs = day.parents[2]
+    submit.mark_ready(day / GOLDEN.name, "2026-10-27", "1945", [], runs)
+    ptr = submit.ready("2026-10-27", runs)
+    assert ptr["file"] == GOLDEN.name and (runs / "2026-10-27" / GOLDEN.name).exists()
+    rec = submit.record_upload("2026-10-27", "競技場顯示成功", runs, now=at(10, 27, 8, 0))
+    assert rec["in_window"] and rec["sha256"] == ptr["sha256"]
+    assert not submit.record_upload("2026-10-27", "", runs, now=at(10, 27, 9, 0))["in_window"]
+    (runs / "2026-10-27" / GOLDEN.name).write_text("{}", encoding="utf-8")   # 有人改了檔案
+    with pytest.raises(SystemExit, match="hash"):
+        submit.record_upload("2026-10-27", "", runs, now=at(10, 27, 8, 0))
+
+
+def test_record_upload_daily_limit(day, monkeypatch):
+    runs = day.parents[2]
+    submit.mark_ready(day / GOLDEN.name, "2026-10-27", "1945", [], runs)
+    monkeypatch.setattr(submit, "DAILY_LIMIT", 2)
+    submit.record_upload("2026-10-27", "", runs, now=at(10, 27, 8, 0))
+    submit.record_upload("2026-10-27", "", runs, now=at(10, 27, 8, 1))
+    with pytest.raises(SystemExit, match="上限"):
+        submit.record_upload("2026-10-27", "", runs, now=at(10, 27, 8, 2))
+
+
+# ---------------------------------------------------------------- 每日主流程
+
+
+def test_target_date(cal):
+    assert daily.target_date(at(10, 16, 19, 45), cal) is None                # 週五晚上：週一的窗口還沒開
+    assert daily.target_date(at(10, 18, 19, 45), cal) == date(2026, 10, 19)  # 週日晚上產出週一
+    assert daily.target_date(at(10, 19, 7, 15), cal) == date(2026, 10, 19)   # 早上補跑當天
+    assert daily.target_date(at(10, 19, 9, 0), cal) == date(2026, 10, 20)    # 過了截止就做明天
+    assert daily.target_date(at(10, 25, 19, 45), cal) is None                # 10/26 休市
+    assert daily.target_date(at(10, 26, 19, 45), cal) == date(2026, 10, 27)
+    assert daily.expected_as_of(date(2026, 10, 27), cal) == date(2026, 10, 23)
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch, cal):
+    """假的 run_day：把官方正例當產出，記錄呼叫次數；推播改成收集訊息。"""
+    monkeypatch.setattr(submit, "team_id", lambda: "TEAM_042")
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda text, file=None: sent.append((text, file)) or True)
+    market = tmp_path / "market"
+    (market / "daily").mkdir(parents=True)
+    calls = []
+
+    def fake_run(t, out_dir, runs_dir, quiet):
+        calls.append(t)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy(GOLDEN, out_dir / GOLDEN.name)
+        (out_dir / "findings.json").write_text("[]", encoding="utf-8")
+        (out_dir / "ledger.json").write_text(json.dumps({"source": "api"}), encoding="utf-8")
+        (out_dir / "portfolio.json").write_text(json.dumps({"rebalance_day": True}), encoding="utf-8")
+        return {"as_of": "2026-10-23", "alerts": [], "dplan_path": str(out_dir / GOLDEN.name), "decisions": 21,
+                "orders": 21, "no_trade": 0, "calibration": {"mode": "weighted"}, "tech_share": 0.9,
+                "active_share": {"min": 0.6}, "code_version": "git:abc1234"}
+
+    kw = dict(rehearsal=True, runs=tmp_path / "runs", market=market, cal_root=cal, run=fake_run,
+              clock_now=lambda: at(10, 27, 8, 0), log=lambda *a: None)
+    return {"kw": kw, "calls": calls, "sent": sent, "market": market, "runs": tmp_path / "runs"}
+
+
+def test_produce_promotes_one_version(env):
+    (env["market"] / "daily" / "20261023.json").write_text("{}", encoding="utf-8")
+    assert daily.produce(at(10, 26, 19, 45), **env["kw"]) == 0
+    day = env["runs"] / "2026-10-27"
+    assert (day / "SUBMIT.json").exists() and (day / "ledger.json").exists() and (day / "portfolio.json").exists()
+    assert (day / "versions" / "1945" / "run.json").exists()
+    assert env["sent"][0][1] == day / GOLDEN.name                          # 推播附上要上傳的那一個檔案
+    assert daily.produce(at(10, 26, 20, 30), **env["kw"]) == 0              # 已有待上傳檔案：不產第二版
+    assert env["calls"] == ["2026-10-27"]
+
+
+def test_produce_stale_data_stops(env):
+    collected = []
+    with pytest.raises(daily.Stop, match="收盤行情抓不到"):
+        daily.produce(at(10, 26, 19, 45), collect=lambda *a: collected.append(a), **env["kw"])
+    assert collected and env["calls"] == []                                # 先補抓一次，仍沒有就不產出
+    assert not (env["runs"] / "2026-10-27" / "SUBMIT.json").exists()
+
+
+def test_produce_typhoon_closure_counts_as_ready(env):
+    (env["market"] / "daily" / "20261023.closed").touch()                   # 交易所臨時休市
+    assert daily.produce(at(10, 26, 19, 45), **env["kw"]) == 0
+
+
+def test_produce_blocked_version_is_not_promoted(env, monkeypatch):
+    (env["market"] / "daily" / "20261023.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(submit, "preflight", lambda *a, **k: (["結構檢查 C1：schema"], []))
+    with pytest.raises(daily.Stop, match="未通過提交前檢查"):
+        daily.produce(at(10, 26, 19, 45), **env["kw"])
+    assert not (env["runs"] / "2026-10-27" / "SUBMIT.json").exists()
+
+
+def test_produce_refuses_outside_contest_unless_rehearsal(env):
+    kw = {**env["kw"], "rehearsal": False, "use_git": False}
+    with pytest.raises(daily.Stop) as exc:
+        daily.produce(at(10, 19, 19, 45), **kw)                             # 開賽前寫 logs/runs 會汙染正式帳本
+    assert exc.value.code == 0 and env["calls"] == []
+
+
+def test_remind_and_escalate(env, cal):
+    runs = env["runs"]
+    assert daily.remind(at(10, 27, 7, 20), runs, cal) == 2                  # 交易日卻沒有待上傳檔案
+    assert "沒有可上傳" in env["sent"][-1][0]
+    (env["market"] / "daily" / "20261023.json").write_text("{}", encoding="utf-8")
+    daily.produce(at(10, 26, 19, 45), **env["kw"])
+    assert daily.remind(at(10, 27, 7, 20), runs, cal) == 0 and env["sent"][-1][1] is not None
+    assert daily.escalate(at(10, 27, 8, 40), runs, cal) == 2
+    submit.record_upload("2026-10-27", "", runs, now=at(10, 27, 8, 0))
+    assert daily.escalate(at(10, 27, 8, 40), runs, cal) == 0
+    assert daily.remind(at(10, 26, 7, 20), runs, cal) == 0                  # 休市日不提醒
+
+
+# ---------------------------------------------------------------- 推播
+
+
+def test_notify_without_config_does_not_fail(monkeypatch):
+    monkeypatch.setattr(notify, "_config", lambda: ("", ""))
+    assert notify.send("hi") is False
+
+
+def test_notify_hides_token_in_errors(monkeypatch, capsys):
+    import requests
+    monkeypatch.setattr(notify, "_config", lambda: ("123:SECRET", "42"))
+
+    def boom(url, **kw):
+        raise requests.ConnectionError(f"failed to reach {url}")
+
+    monkeypatch.setattr(requests, "post", boom)
+    assert notify.send("hi") is False
+    err = capsys.readouterr().err
+    assert "SECRET" not in err and "<token>" in err

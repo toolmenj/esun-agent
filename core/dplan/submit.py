@@ -1,9 +1,174 @@
-"""提交與回執確認。檔名 D-Plan_<team_id>_<trade_date>.json，同日重繳同檔名
+"""提交前把關、待上傳指標、上傳紀錄。檔名 D-Plan_<team_id>_<trade_date>.json，同日重繳同檔名。
+
+主辦方尚未提供提交 API（#10），目前流程是**系統指定、人工上傳**：
+
+    1. tools/daily.py 產出並驗證後，呼叫 mark_ready() 寫 logs/runs/<日期>/SUBMIT.json，
+       指向「最後一個通過檢查的版本」——人不挑版本（workflow/fallback.yaml：不得在版本間挑選）
+    2. 推播把那一個檔案傳到手機；人依 workflow/submit_sop.md 上傳
+    3. 上傳後執行 python -m core.dplan.submit --record <日期>，留下上傳紀錄（次數、時間、檔案 hash）
+
+繳交窗口（辦法五(三)）：交易日「前一日 19:30」到「當日 08:55」，以主辦方系統時間為準。
+schema 說明另寫 05:00–08:55（待主辦方確認，#10），所以預設上傳時段取兩者交集內的 07:30–08:30。
 """
 
+import argparse
+import hashlib
+import json
+import sys
+from datetime import date, datetime, time, timedelta
+from pathlib import Path
+
+import yaml
+
+from core.data import calendar
+from core.dplan.validator import REJECT, WARN, validate
+from core.ops import clock
+
+ROOT = Path(__file__).resolve().parents[2]
+SCHEMA = ROOT / "docs" / "official" / "D-Plan.schema.json"
+RUNS = ROOT / "logs" / "runs"
+DAILY_LIMIT = 25
+WINDOW_OPEN = time(19, 30)          # 前一日
+WINDOW_CLOSE = time(8, 55)          # 當日
+UPLOAD_SLOT = (time(7, 30), time(8, 30))
+
+
+def team_id() -> str:
+    return yaml.safe_load((ROOT / "config" / "settings.yaml").read_text(encoding="utf-8"))["team_id"]
+
+
+def filename(trade_date: str) -> str:
+    return f"D-Plan_{team_id()}_{trade_date}.json"
+
+
+def window(trade_date: str) -> tuple[datetime, datetime]:
+    """(開始, 結束)，台北時間。前一日指日曆上的前一天：週一的窗口從週日 19:30 開始。"""
+    d = date.fromisoformat(trade_date)
+    return (datetime.combine(d - timedelta(days=1), WINDOW_OPEN, clock.TPE),
+            datetime.combine(d, WINDOW_CLOSE, clock.TPE))
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def preflight(path: Path, trade_date: str, *, now: datetime | None = None, cal_root=None) -> tuple[list[str], list[str]]:
+    """(擋下的問題, 警告)。擋下的問題不得上傳；警告照樣上傳但要推播（不交也是記警告）。"""
+    now = now or clock.now()
+    path = Path(path)
+    blocks, warns = [], []
+    if not path.exists():
+        return [f"找不到檔案 {path}"], []
+    if path.name != filename(trade_date):
+        blocks.append(f"檔名應為 {filename(trade_date)}，實際是 {path.name}")
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        return blocks + [f"不是合法 JSON：{exc}"], warns
+    if plan.get("team_id") != team_id():
+        blocks.append(f"team_id 應為 {team_id()}，實際是 {plan.get('team_id')}")
+    if plan.get("trade_date") != trade_date:
+        blocks.append(f"trade_date 應為 {trade_date}，實際是 {plan.get('trade_date')}")
+    kw = {} if cal_root is None else {"root": cal_root}
+    try:
+        if not calendar.is_trading_day(date.fromisoformat(trade_date), **kw):
+            blocks.append(f"{trade_date} 不是交易日（TWSE 休市表）")
+    except calendar.CalendarError as exc:
+        warns.append(f"無法確認是否為交易日：{exc}")
+    if now >= window(trade_date)[1]:
+        blocks.append(f"已過繳交截止時間 {window(trade_date)[1]:%m/%d %H:%M}")
+    done = (plan.get("agent_metadata") or {}).get("run_completed_at", "")
+    if done and done > now.isoformat(timespec="seconds"):
+        blocks.append(f"run_completed_at {done} 晚於現在（指南：不得晚於實際提交時間）")
+
+    for f in validate(plan, str(SCHEMA), path=str(path)):           # 結構層重驗一次，不只相信產出端
+        if f.level == REJECT:
+            blocks.append(f"結構檢查 {f.code}：{f.message}")
+    fpath = path.parent / "findings.json"
+    if not fpath.exists():
+        blocks.append("缺少 findings.json（產出端的完整驗證結果）")
+    else:
+        for f in json.loads(fpath.read_text(encoding="utf-8")):
+            if f["level"] == REJECT:
+                blocks.append(f"驗證 {f['code']}：{f['message']}")
+            elif f["level"] == WARN:
+                warns.append(f"驗證 {f['code']}：{f['message']}（主辦方會記警告）")
+    return blocks, warns
+
+
+def mark_ready(path: Path, trade_date: str, version: str, warns: list[str], runs=RUNS) -> Path:
+    """寫 SUBMIT.json：今天要上傳的就是這一個檔案。"""
+    path = Path(path)
+    day = Path(runs) / trade_date
+    final = day / path.name
+    if path.resolve() != final.resolve():
+        final.write_bytes(path.read_bytes())                        # 根目錄放一份同名副本，上傳就拿這個
+    ptr = {"trade_date": trade_date, "file": final.name, "version": version, "sha256": sha256(final),
+           "prepared_at": clock.now_ts(), "warnings": warns,
+           "window": [t.isoformat() for t in window(trade_date)],
+           "upload_slot": f"{UPLOAD_SLOT[0]:%H:%M}–{UPLOAD_SLOT[1]:%H:%M}"}
+    out = day / "SUBMIT.json"
+    out.write_text(json.dumps(ptr, ensure_ascii=False, indent=1), encoding="utf-8")
+    return out
+
+
+def ready(trade_date: str, runs=RUNS) -> dict | None:
+    p = Path(runs) / trade_date / "SUBMIT.json"
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
+
+
+def submissions(trade_date: str, runs=RUNS) -> list[dict]:
+    p = Path(runs) / trade_date / "submissions.jsonl"
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()] if p.exists() else []
+
+
+def record_upload(trade_date: str, note: str = "", runs=RUNS, now: datetime | None = None) -> dict:
+    """人工上傳後留紀錄。檢查上傳的就是指標指的檔案（hash 相同）、在窗口內、沒超過每日次數。"""
+    now = now or clock.now()
+    ptr = ready(trade_date, runs)
+    if ptr is None:
+        raise SystemExit(f"{trade_date} 沒有 SUBMIT.json：系統沒有指定要上傳的檔案")
+    path = Path(runs) / trade_date / ptr["file"]
+    if sha256(path) != ptr["sha256"]:
+        raise SystemExit("檔案內容和系統指定的版本不同（hash 不符）：不得修改 D-Plan，請重新產出")
+    opened, closes = window(trade_date)
+    past = submissions(trade_date, runs)
+    if len(past) >= DAILY_LIMIT:
+        raise SystemExit(f"{trade_date} 已記錄 {len(past)} 次上傳，達每日上限 {DAILY_LIMIT}")
+    rec = {"uploaded_at": now.isoformat(timespec="seconds"), "file": ptr["file"], "sha256": ptr["sha256"],
+           "version": ptr["version"], "in_window": opened <= now < closes, "note": note}
+    with (Path(runs) / trade_date / "submissions.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return rec
+
+
 def submit(path):
-    raise NotImplementedError
+    raise NotImplementedError("主辦方尚未提供提交 API（#10）：請依 workflow/submit_sop.md 手動上傳 SUBMIT.json 指定的檔案")
+
 
 def verify_receipt(date):
-    raise NotImplementedError
+    raise NotImplementedError("主辦方尚未提供回執查詢方式（#10）：請在競技場確認並以 --record 留下紀錄")
 
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="D-Plan 提交：查看待上傳檔案、記錄人工上傳")
+    ap.add_argument("trade_date", help="交易日 YYYY-MM-DD")
+    ap.add_argument("--record", action="store_true", help="上傳完成後執行，留下上傳紀錄")
+    ap.add_argument("--note", default="", help="備註（例：競技場顯示成功）")
+    ap.add_argument("--runs", default=str(RUNS))
+    args = ap.parse_args(argv)
+    if args.record:
+        rec = record_upload(args.trade_date, args.note, Path(args.runs))
+        print(json.dumps(rec, ensure_ascii=False, indent=1))
+        return 0 if rec["in_window"] else 1
+    ptr = ready(args.trade_date, Path(args.runs))
+    if ptr is None:
+        print(f"{args.trade_date} 還沒有待上傳的檔案")
+        return 1
+    print(json.dumps({**ptr, "path": str(Path(args.runs) / args.trade_date / ptr["file"]),
+                      "uploads_so_far": len(submissions(args.trade_date, Path(args.runs)))}, ensure_ascii=False, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

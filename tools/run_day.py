@@ -20,7 +20,6 @@ import json
 import math
 import subprocess
 import sys
-from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +28,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from core.ops import clock  # noqa: E402
 from core.dplan.build import DayContext, build_dplan, official_shares, prev_nav  # noqa: E402
 from core.dplan.validator import REJECT, WARN, is_submittable, validate  # noqa: E402
 from core.ledger.settlement import LiveLedger, SimLedger  # noqa: E402
@@ -43,7 +43,7 @@ SIM_LEDGER = ROOT / "logs" / "dryrun_state.json"   # --simulate 的模擬結算�
 
 
 def now_ts():
-    return datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    return clock.now_ts()
 
 
 def code_version():
@@ -108,7 +108,9 @@ def write_json(path, obj):
     Path(path).write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, ledger=None):
+def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, ledger=None, out_dir=None, runs_dir=None):
+    """out_dir：這次執行的產出目錄（tools/daily.py 給 <runs>/<日期>/versions/<時分>/）；
+    runs_dir：正式帳本接續的目錄（預設 logs/runs；演練用 logs/rehearsal，不汙染正式紀錄）。"""
     started = now_ts()
     snaps = snaps or load_history()
     dates = [s.date for s in snaps]
@@ -129,9 +131,9 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
     except Exception:
         pass
 
-    out_dir = (DRYRUN if simulate else RUNS) / trade_date
+    out_dir = Path(out_dir) if out_dir else (DRYRUN if simulate else Path(runs_dir or RUNS)) / trade_date
     out_dir.mkdir(parents=True, exist_ok=True)
-    ledger = ledger or (SimLedger(SIM_LEDGER) if simulate else LiveLedger(RUNS))
+    ledger = ledger or (SimLedger(SIM_LEDGER) if simulate else LiveLedger(Path(runs_dir or RUNS)))
     settled = ledger.load(trade_date, last, out_dir)               # 結算後持股與現金：正式以主辦方 API 為準
     write_json(out_dir / "ledger.json", settled.record)
     holdings, ctx_cash = settled.holdings, settled.cash
@@ -180,7 +182,9 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
               "findings": [f"{f.level}[{f.code}] {f.message}" for f in findings if f.level in (REJECT, WARN)],
               "calibration": {k: calibration.get(k) for k in ("method", "mode", "weights")},
               "active_share": {k: tp.active_share.get(k) for k in ("min", "worst_etf", "swaps", "error")},
-              "tech_share": tp.theme["after"], "ledger": settled.record.get("source"), "alerts": alerts}
+              "tech_share": tp.theme["after"], "ledger": settled.record.get("source"), "alerts": alerts,
+              "dplan_path": str(path), "snapshot_hash": last.snapshot_hash, "code_version": ctx.code_version,
+              "run_started_at": started, "run_completed_at": ctx.run_completed_at}
     if simulate:
         snap = next((s for s in snaps if s.date == trade_date), None)
         if snap is None:
