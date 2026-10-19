@@ -8,7 +8,8 @@
 1. 排序：歷史足夠時用正式策略（core/models/strategy.py：高波動名單內的機器學習 + 自主校正），
    不足時退回五因子綜合分數（M2）。機器學習只排序高波動名單內的 50 檔，名單外的標的不給排名
 2. M1 波動度預測：全部標的都給（部位大小與現有持股都需要）
-3. 候選股（排名前 N + 現有持股）交給 LLM 讀事件，否決或降權
+3. 候選股（排名前 N + 現有持股）交給 LLM 讀事件，否決或降權。
+   LLM 失敗（金鑰、逾時、格式）不中斷：當天不做事件調整，原因加進 alerts 並寫 log_dir/event_veto_error.json
 
 自主校正當天的紀錄（各方法 IC、權重、模式）寫到 log_dir/calibration.json，供組裝 D-Plan 時由 LLM 解釋。
 """
@@ -46,7 +47,7 @@ def rank_today(history: list[MarketSnapshot]) -> tuple[dict[str, float], dict]:
 
 
 def build_signals(history: list[MarketSnapshot], news: list[NewsItem] = (), holdings: list[str] = (), *,
-                  client=None, log_dir=None, use_llm: bool = True) -> SignalSet:
+                  client=None, log_dir=None, use_llm: bool = True, alerts: list | None = None) -> SignalSet:
     latest = max(history, key=lambda s: s.date)
     as_of, revenue = latest.date, latest.revenue
     rank, diag = rank_today(history)
@@ -66,8 +67,17 @@ def build_signals(history: list[MarketSnapshot], news: list[NewsItem] = (), hold
         since = _days_before(as_of, rules["lookback_days"])
         events = [n for n in news if n.published_at[:10] >= since] + \
             event_veto.revenue_events(revenue, as_of, since)
-        adjust = event_veto.review(candidates, events, as_of, client=client, llm_cfg=llm_config(),
-                                   rules=rules, log_dir=log_dir)
+        try:
+            adjust = event_veto.review(candidates, events, as_of, client=client, llm_cfg=llm_config(),
+                                       rules=rules, log_dir=log_dir)
+        except Exception as exc:                                  # noqa: BLE001  否決是加分項，不能擋住繳交
+            msg = f"LLM 事件否決失敗，當天不做事件調整：{type(exc).__name__}: {exc}"
+            if alerts is not None:
+                alerts.append(msg)
+            if log_dir:
+                (Path(log_dir) / "event_veto_error.json").write_text(
+                    json.dumps({"date": as_of, "error": msg, "candidates": candidates, "events": len(events)},
+                               ensure_ascii=False, indent=2), encoding="utf-8")
 
     return SignalSet(date=as_of, vol_forecast=vol, return_rank=rank, event_adjust=adjust)
 

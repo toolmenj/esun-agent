@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>每日監控面板</title>
+<style>
+:root{
+  --bg:#F4F5F2; --surface:#FCFCFB; --sunk:#ECEEEA; --ink:#121714; --ink-2:#4F5953; --ink-3:#7C857F; --line:#D7DCD8; --grid:#E6E9E6;
+  --c0:#2a78d6; --bench:#8B928D; --th:#eb6834; --pos:#1f7a4d; --neg:#c23b3b; --warn:#b7791f; --hl:#E8F0FA;
+  --mono:"IBM Plex Mono",ui-monospace,Consolas,monospace; --sans:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;
+  --bg:#121614; --surface:#1A1F1C; --sunk:#222825; --ink:#ECF0ED; --ink-2:#B4BDB7; --ink-3:#86908A; --line:#323A35; --grid:#29302C;
+  --c0:#3987e5; --bench:#8E9691; --th:#d95926; --pos:#4cc38a; --neg:#ef7a7a; --warn:#e0a84a; --hl:#1C2A3A;}}
+:root[data-theme="dark"]{color-scheme:dark;
+  --bg:#121614; --surface:#1A1F1C; --sunk:#222825; --ink:#ECF0ED; --ink-2:#B4BDB7; --ink-3:#86908A; --line:#323A35; --grid:#29302C;
+  --c0:#3987e5; --bench:#8E9691; --th:#d95926; --pos:#4cc38a; --neg:#ef7a7a; --warn:#e0a84a; --hl:#1C2A3A;}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14.5px;line-height:1.6;margin:0;padding-inline:16px;padding-block:28px 56px}
+.wrap{max-width:1140px;margin:0 auto;display:grid;gap:20px}
+h1{font-size:clamp(24px,4vw,32px);margin:0;font-weight:900}
+h2{font-size:17px;margin:0}
+p{margin:0}
+.lede{color:var(--ink-2);margin-top:4px}
+.note{font-size:12.5px;color:var(--ink-3)}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;display:grid;gap:12px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.tile{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:grid;gap:2px;border-top:3px solid var(--line)}
+.tile .k{font-size:12.5px;color:var(--ink-2)}
+.tile .v{font-family:var(--mono);font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
+.tile .s{font-size:12px;color:var(--ink-3)}
+.tile.ok{border-top-color:var(--pos)} .tile.warn{border-top-color:var(--warn)} .tile.bad{border-top-color:var(--neg)}
+.up{color:var(--pos)} .dn{color:var(--neg)} .wn{color:var(--warn)}
+.tbl{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;padding:6px 9px;border-bottom:1px solid var(--grid);white-space:nowrap;vertical-align:top}
+th{color:var(--ink-2);font-weight:600;font-size:12px;vertical-align:bottom}
+td.r,th.r{text-align:right}
+td.wrapc{white-space:normal;min-width:240px;font-size:12.5px;color:var(--ink-2)}
+tr.sel td{background:var(--hl)}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12.5px;color:var(--ink-2)}
+.legend i{display:inline-block;width:18px;height:0;vertical-align:middle;margin-right:6px;border-top:2px solid}
+.chart-wrap{position:relative}
+svg{display:block;width:100%;height:auto}
+.tip{position:absolute;pointer-events:none;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12.5px;box-shadow:0 4px 14px rgba(0,0,0,.12);min-width:180px;display:grid;gap:2px;top:8px}
+.tip[hidden]{display:none}
+.tip .row{display:flex;justify-content:space-between;gap:14px}
+.callout{border-left:3px solid var(--neg);padding:8px 12px;font-size:13.5px;background:var(--sunk);border-radius:0 8px 8px 0;display:grid;gap:4px}
+.callout.ok{border-left-color:var(--pos)}
+.pill{font-size:11.5px;padding:1px 7px;border-radius:99px;background:var(--sunk);color:var(--ink-2);margin-right:4px}
+.empty{color:var(--ink-3);padding:24px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>每日監控面板</h1>
+    <p class="lede" id="lede"></p>
+  </header>
+
+  <div id="alerts"></div>
+  <div class="tiles" id="tiles"></div>
+
+  <section class="card">
+    <h2>累積報酬</h2>
+    <div class="legend">
+      <span><i style="border-color:var(--c0)"></i>我們</span>
+      <span><i style="border-color:var(--th);border-top-style:dashed"></i>前 6 名門檻（估）</span>
+      <span><i style="border-color:var(--bench);border-top-style:dotted"></i>150 檔等權</span>
+    </div>
+    <div class="chart-wrap" id="nav-wrap"><svg id="nav" viewBox="0 0 1000 320" role="img" aria-label="累積報酬走勢"></svg><div class="tip" id="nav-tip" hidden></div></div>
+    <p class="note">門檻＝同期隨機挑 22 檔等權的 3000 支模擬隊伍中的第 96 百分位（150 隊取前 6）。主辦方公布排名後以實際為準。</p>
+  </section>
+
+  <section class="card">
+    <h2>逐日紀錄</h2>
+    <div class="tbl"><table id="days"></table></div>
+    <p class="note">淨值是執行當天讀到的「前一交易日收盤」結算淨值。Active Share 是對 30 檔主動 ETF 逐檔計算後的最低值，低於 20% 連續 2 日即取消資格。</p>
+  </section>
+</div>
+
+<script>
+const D = __DATA__;
+const $ = id => document.getElementById(id);
+const pct = (v, d = 1) => v == null ? "–" : (v * 100).toFixed(d) + "%";
+const spct = (v, d = 1) => v == null ? "–" : (v > 0 ? "+" : "") + (v * 100).toFixed(d) + "%";
+const yi = v => v == null ? "–" : (v / 1e8).toFixed(3) + " 億";
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const C = D.counters, days = D.days, last = days[days.length - 1], navLast = D.nav[D.nav.length - 1];
+
+$("lede").textContent = days.length
+  ? `${days[0].date} 起 ${C.ran} 個執行日，最後一天 ${last.date}（資料：${D.runs}；產生於 ${D.generated_at.replace("T", " ")}）`
+  : `${D.runs} 還沒有執行紀錄`;
+
+// ---- 告警：會出局的條件放最上面
+(() => {
+  const msgs = [];
+  if (C.as_streak >= 1) msgs.push(`Active Share 已連續 ${C.as_streak} 日低於 ${pct(C.as_floor, 0)}，${C.as_disq} 日即取消資格`);
+  if (C.warn_days >= C.warn_max - 1 && C.warn_days > 0) msgs.push(`警告已 ${C.warn_days} 次，${C.warn_max} 次取消資格`);
+  if (C.fail_budget <= 0 && C.ran) msgs.push(`失敗天數已用完：再失敗 1 天就不足 ${C.need} 日、不列入排名`);
+  for (const [t, n] of Object.entries(C.drift)) if (n >= 3) msgs.push(`${t} ${D.names[t] || ""} 因價格波動超過權重上限已 ${n} 日（第 5 日前須減碼）`);
+  if (last) for (const a of last.alerts) msgs.push(`今日告警：${a}`);
+  $("alerts").innerHTML = days.length ? (msgs.length
+    ? `<div class="callout">${msgs.map(m => `<div>⚠ ${esc(m)}</div>`).join("")}</div>`
+    : `<div class="callout ok"><div>目前沒有會出局的狀況。</div></div>`) : "";
+})();
+
+// ---- 指標卡
+(() => {
+  if (!days.length) { $("tiles").innerHTML = `<div class="tile"><div class="empty">尚無資料</div></div>`; return; }
+  const est = C.official ? (C.manual ? "依人工上傳紀錄" : "官方回執") : "我方預估（尚無上傳紀錄）";
+  const westim = C.official && !C.manual ? "官方回執" : "我方 validator 預估";
+  const gap = navLast.top6 != null ? navLast.ret - navLast.top6 : null;
+  const asMin = Math.min(...days.map(d => d.as_min ?? 1));
+  const tiles = [
+    ["累積報酬", spct(navLast.ret, 2), `淨值 ${yi(navLast.nav)}（${navLast.date}）`, navLast.ret >= 0 ? "ok" : "bad"],
+    ["相對前 6 名門檻", gap == null ? "–" : spct(gap, 2), navLast.top6 == null ? "未提供行情" : `門檻 ${spct(navLast.top6, 2)}・等權 ${spct(navLast.bench, 2)}`, gap == null ? "" : gap >= 0 ? "ok" : "warn"],
+    ["成功繳交", `${C.ok}/${C.total}`, `需 ≥ ${C.need}，還可失敗 ${Math.max(C.fail_budget, 0)} 天・${est}`, C.fail_budget <= 0 ? "bad" : C.failed ? "warn" : "ok"],
+    ["警告次數", `${C.warn_days}/${C.warn_max}`, `${C.warn_max} 次取消資格・${westim}`, C.warn_days >= C.warn_max - 1 ? "bad" : C.warn_days ? "warn" : "ok"],
+    ["Active Share 最低", pct(last.as_min), `最差 ${last.as_worst || "–"}・全期最低 ${pct(asMin)}・連續違反 ${C.as_streak} 日`, C.as_streak ? "bad" : last.as_min < 0.3 ? "warn" : "ok"],
+    ["科技類占比", pct(last.tech, 0), "說明書「以科技成長股為主」，下限 60%", last.tech < 0.6 ? "bad" : "ok"],
+    ["自主校正", last.mode === "failsafe" ? "失效保護" : "加權", Object.entries(last.weights).filter(([, w]) => w > 0).map(([k, w]) => `${k} ${(w * 100).toFixed(0)}%`).join("・"), last.mode === "failsafe" ? "warn" : "ok"],
+    ["持股／現金", `${last.holdings} 檔`, `現金 ${pct(last.cash_pct)}（上限 25%）`, last.holdings < 20 || last.holdings > 30 || last.cash_pct > 0.25 ? "bad" : "ok"],
+  ];
+  $("tiles").innerHTML = tiles.map(([k, v, s, cls]) =>
+    `<div class="tile ${cls}"><div class="k">${k}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`).join("");
+})();
+
+// ---- 累積報酬圖
+(() => {
+  const svg = $("nav"), P = D.nav, W = 1000, H = 320, L = 56, R = 16, T = 14, B = 34;
+  if (P.length < 2) { svg.innerHTML = `<text x="500" y="160" text-anchor="middle" fill="var(--ink-3)" font-size="14">至少要 2 個執行日才畫得出來</text>`; return; }
+  const series = [["ret", "var(--c0)", "", 2.5], ["top6", "var(--th)", "6 4", 1.6], ["bench", "var(--bench)", "2 3", 1.6]];
+  const vals = P.flatMap(p => series.map(([k]) => p[k]).filter(v => v != null)).concat([0]);
+  let lo = Math.min(...vals), hi = Math.max(...vals); const pad = (hi - lo) * 0.08 || 0.01; lo -= pad; hi += pad;
+  const x = i => L + (W - L - R) * i / (P.length - 1), y = v => T + (H - T - B) * (hi - v) / (hi - lo);
+  let g = "";
+  const step = (hi - lo) / 5;
+  for (let k = 0; k <= 5; k++) { const v = lo + step * k;
+    g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="var(--ink-3)" font-family="var(--mono)">${spct(v, 1)}</text>`; }
+  g += `<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="var(--ink-3)"/>`;
+  const every = Math.max(1, Math.ceil(P.length / 8));
+  P.forEach((p, i) => { if (i % every === 0 || i === P.length - 1) g += `<text x="${x(i)}" y="${H - 10}" text-anchor="middle" font-size="11" fill="var(--ink-3)" font-family="var(--mono)">${p.date.slice(5)}</text>`; });
+  for (const [k, c, dash, w] of series) {
+    const pts = P.map((p, i) => p[k] == null ? null : `${x(i)},${y(p[k])}`).filter(Boolean);
+    if (pts.length > 1) g += `<polyline points="${pts.join(" ")}" fill="none" stroke="${c}" stroke-width="${w}" stroke-dasharray="${dash}" stroke-linejoin="round"/>`;
+  }
+  g += `<line id="cur" x1="0" x2="0" y1="${T}" y2="${H - B}" stroke="var(--ink-3)" visibility="hidden"/><rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent" id="hit"/>`;
+  svg.innerHTML = g;
+  const tip = $("nav-tip"), cur = svg.querySelector("#cur");
+  svg.querySelector("#hit").addEventListener("mousemove", e => {
+    const r = svg.getBoundingClientRect(), sx = (e.clientX - r.left) * W / r.width;
+    const i = Math.max(0, Math.min(P.length - 1, Math.round((sx - L) / (W - L - R) * (P.length - 1)))), p = P[i];
+    cur.setAttribute("x1", x(i)); cur.setAttribute("x2", x(i)); cur.setAttribute("visibility", "visible");
+    tip.innerHTML = `<b class="num">${p.date}</b><div class="row"><span>我們</span><span class="num">${spct(p.ret, 2)}</span></div>
+      <div class="row"><span>前 6 名門檻</span><span class="num">${spct(p.top6, 2)}</span></div><div class="row"><span>150 檔等權</span><span class="num">${spct(p.bench, 2)}</span></div>
+      <div class="row"><span>淨值</span><span class="num">${yi(p.nav)}</span></div>`;
+    tip.hidden = false; const px = x(i) * r.width / W; tip.style.left = (px > r.width / 2 ? px - tip.offsetWidth - 12 : px + 12) + "px";
+  });
+  svg.querySelector("#hit").addEventListener("mouseleave", () => { tip.hidden = true; cur.setAttribute("visibility", "hidden"); });
+})();
+
+// ---- 逐日表（新的在上）
+(() => {
+  if (!days.length) { $("days").innerHTML = `<tr><td class="empty">尚無資料</td></tr>`; return; }
+  const head = `<tr><th>交易日</th><th class="r">前收淨值</th><th class="r">累積</th><th>繳交</th><th>校正</th><th class="r">Active Share</th><th class="r">科技</th><th class="r">持股</th><th class="r">現金</th><th>警告／告警</th></tr>`;
+  const rows = days.slice().reverse().map(d => {
+    const rec = d.receipt;
+    const sub = rec ? (rec.accepted ? `<span class="up">✓ ${rec.manual ? "已上傳" : "已收"}</span>` : `<span class="dn">✗ ${rec.manual ? "窗口外" : "拒收"}</span>`)
+                    : (d.submittable ? `<span class="note">可提交</span>` : `<span class="dn">不可提交</span>`);
+    const w = Object.entries(d.weights).filter(([, v]) => v > 0).map(([k, v]) => `${k} ${(v * 100).toFixed(0)}%`).join("・");
+    const notes = [...(rec?.warnings || []).map(m => `<span class="dn">官方：${esc(m)}</span>`),
+                   ...d.warns.map(m => `<span class="wn">${esc(m)}</span>`), ...d.alerts.map(m => esc(m))];
+    const asCls = d.as_min != null && d.as_min < C.as_floor ? "dn" : "";
+    return `<tr><td class="num">${d.date}${d.version ? `<div class="note">版本 ${esc(d.version)}</div>` : ""}</td><td class="r num">${yi(d.nav)}</td><td class="r num ${d.nav >= D.initial ? "up" : "dn"}">${spct(d.nav / D.initial - 1, 2)}</td>
+      <td>${sub}</td><td>${d.mode === "failsafe" ? `<span class="pill">失效保護</span>` : ""}${esc(w)}</td>
+      <td class="r num ${asCls}">${pct(d.as_min)}</td><td class="r num">${pct(d.tech, 0)}</td><td class="r num">${d.holdings}</td><td class="r num">${pct(d.cash_pct)}</td>
+      <td class="wrapc">${notes.join("<br>") || "—"}</td></tr>`;
+  });
+  $("days").innerHTML = head + rows.join("");
+})();
+</script>
+</body>
+</html>

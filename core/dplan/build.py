@@ -178,7 +178,8 @@ def build_dplan(ctx: DayContext) -> dict:
         ev = ctx.event_adjust.get(t)
         premise = [obs_of[t], obs_market] + obs_of.get(f"ev:{t}", [])
         if action in ("BUY", "ADD"):
-            logic = (f"{t} 依{model_txt}，{rank_txt}，名列持有範圍；五因子事實：{factor_text(t)}。"
+            ev_txt = f"事件審查：{ev.reason}，目標權重乘以 {ev.multiplier}。" if ev and ev.action == "downweight" else ""
+            logic = (f"{t} 依{model_txt}，{rank_txt}，名列持有範圍；五因子事實：{factor_text(t)}。{ev_txt}"
                      f"符合本 ETF 以高波動、高動能成長股為核心的選股原則，依目標權重 {w:.1%} {'建倉' if action == 'BUY' else '加碼'}。")
             counter = "近 5 日漲跌" + (f" {ctx.facts[t]['ret_5_pct']:+.1f}%，短線波動可能放大" if "ret_5_pct" in ctx.facts.get(t, {}) else "資料不足")
         else:
@@ -214,6 +215,14 @@ def build_dplan(ctx: DayContext) -> dict:
             r = ctx.rank.get(t)
             no_trade.append({"ticker": t, "reason_refs": [iid],
                              "reason": (f"排名百分位 {r:.2f}，" if r is not None else "") + groups.get(reason, "")[:200]})
+
+    vetoed = [t for t, a in sorted(ctx.event_adjust.items()) if a.action == "veto" and t not in dec_of and t not in ctx.holdings]
+    if vetoed:              # 排名進入持有範圍、但被事件否決而不買進的標的：讓事件證據有推論承接
+        iid = I.next()
+        inferences.append({"inf_id": iid, "premise_refs": [o for t in vetoed for o in obs_of.get(f"ev:{t}", [])][:10],
+                           "logic": "；".join(f"{t} 事件審查：{ctx.event_adjust[t].reason}" for t in vetoed)[:900] +
+                                    "。依本 ETF 風控規則，屬否決類事件者不納入投資組合。",
+                           "conclusion": f"{'、'.join(vetoed)} 事件否決，不買進"[:300], "counter_evidence": None})
 
     if not inferences:      # schema 要求 inferences ≥ 1（例如首日全現金且無交易時）
         iid = I.next()
