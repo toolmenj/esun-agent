@@ -4,9 +4,11 @@ TWSE / TPEx / MOPS 對密集請求會暫時封鎖 IP：每次請求後停 PAUSE 
 """
 
 import time
-from datetime import date, datetime
+from datetime import date
 
 import requests
+
+from core.ops import clock
 
 UA = {"User-Agent": "Mozilla/5.0"}
 PAUSE = 2.5
@@ -58,8 +60,8 @@ def num(s):
 
 
 def now_ts():
-    """抓取時間，台北時間 ISO 格式。"""
-    return datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    """抓取時間，台北時間 ISO 格式（不受機器時區影響）。"""
+    return clock.now_ts()
 
 
 def roc_date(s: str) -> str:
