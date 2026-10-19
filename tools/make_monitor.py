@@ -4,7 +4,8 @@
     python tools/make_monitor.py --runs logs/dryrun --start 2026-09-01 --data research   # 用歷史空跑預覽
     → logs/monitor/index.html（單一檔案，資料內嵌，可直接開啟或上傳）
 
-讀取 run_day 每天寫的 logs/runs/<交易日>/：
+讀取 logs/runs/<交易日>/。tools/daily.py 每次產出放在 versions/<HHMM>/，SUBMIT.json 指定當天上傳的版本；
+以下檔案先讀指定版本（沒有 SUBMIT.json 時取最後一個版本），找不到再讀日期目錄本身（--simulate 空跑沒有版本目錄）：
     ledger.json        結算後持股、現金、前收淨值（nav_prev_close）
     calibration.json   自主校正模式與權重
     active_share.json  對 30 檔主動 ETF 的最低 Active Share
@@ -12,8 +13,10 @@
     findings.json      我方 validator 結果（REJECT＝不可提交、WARN＝預估會被記警告）
     alerts.json        當天告警
     state_after.json   只有 --simulate 有：當日收盤淨值
-    receipt.json       提交回執（#23 實作）：{"accepted": bool, "warnings": ["..."]}
-                       沒有回執時，繳交天數與警告次數以我方 validator「預估」，頁面會標明
+日期目錄另有：
+    submissions.jsonl  人工上傳紀錄（python -m core.dplan.submit --record），in_window 為真才算有繳交
+    receipt.json       主辦方回執（提交 API 出來後）：{"accepted": bool, "warnings": ["..."]}，有就以它為準
+沒有任何上傳紀錄時，繳交天數與警告次數以我方 validator「預估」，頁面會標明
 
 前 6 名門檻：主辦方沒有公布排名，用「同期隨機挑 22 檔等權的 3000 支模擬隊伍」的第 96 百分位估計
 （150 隊取前 6 ≈ 前 4%，與 research/optimize.py 的 thresholds 同一口徑）。
@@ -44,18 +47,44 @@ def _json(p: Path, default=None):
     return json.loads(p.read_text(encoding="utf-8")) if p.exists() else default
 
 
-def read_day(d: Path) -> dict | None:
+def source_dir(day: Path) -> Path:
+    """當天產出檔所在：SUBMIT.json 指定的版本 → 最後一個版本 → 日期目錄本身。"""
+    ptr = _json(day / "SUBMIT.json")
+    if ptr and (day / "versions" / ptr["version"]).is_dir():
+        return day / "versions" / ptr["version"]
+    versions = sorted(p for p in (day / "versions").glob("*") if p.is_dir()) if (day / "versions").is_dir() else []
+    return versions[-1] if versions else day
+
+
+def read_receipt(day: Path) -> dict | None:
+    """主辦方回執優先；否則用人工上傳紀錄（窗口內有上傳就算繳交，官方警告未知）。"""
+    rec = _json(day / "receipt.json")
+    if rec is not None:
+        return rec
+    p = day / "submissions.jsonl"
+    if not p.exists():
+        return None
+    ups = [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()]
+    return {"accepted": any(u.get("in_window") for u in ups), "warnings": [], "manual": True, "uploads": len(ups)}
+
+
+def read_day(day: Path) -> dict | None:
     """一個執行日的摘要；沒有 ledger.json（run_day 中途失敗）回傳 None。"""
-    ledger = _json(d / "ledger.json")
+    src = source_dir(day)
+
+    def get(name, default=None):
+        return _json(src / name, _json(day / name, default))
+
+    ledger = get("ledger.json")
     if ledger is None:
         return None
-    cal, act = _json(d / "calibration.json", {}), _json(d / "active_share.json", {})
-    theme, findings = _json(d / "theme.json", {}), _json(d / "findings.json", [])
-    after, receipt = _json(d / "state_after.json"), _json(d / "receipt.json")
+    cal, act = get("calibration.json", {}), get("active_share.json", {})
+    theme, findings = get("theme.json", {}), get("findings.json", [])
+    after, receipt = get("state_after.json"), read_receipt(day)
     nav = ledger["nav_prev_close"]
     stock = nav - ledger["cash"]
     return {
-        "date": d.name, "as_of": ledger.get("as_of"), "nav": nav, "ledger_source": ledger.get("source"),
+        "date": day.name, "version": src.name if src != day else None, "as_of": ledger.get("as_of"), "nav": nav, "ledger_source": ledger.get("source"),
         "nav_close": after["nav_close"] if after else None,
         "holdings": len(ledger.get("holdings", {})), "cash_pct": ledger["cash"] / nav if nav else None,
         "stock_pct": stock / nav if nav else None,
@@ -64,7 +93,7 @@ def read_day(d: Path) -> dict | None:
         "tech": theme.get("after"),
         "submittable": not any(f["level"] == "REJECT" for f in findings),
         "warns": [f"[{f['code']}] {f['message']}" for f in findings if f["level"] == "WARN"],
-        "alerts": _json(d / "alerts.json", []),
+        "alerts": get("alerts.json") or (get("run.json") or {}).get("alerts", []),
         "receipt": receipt,
     }
 
@@ -92,14 +121,16 @@ def drift_streaks(days: list[dict]) -> dict[str, int]:
 def counters(days: list[dict], rules: dict) -> dict:
     sub, as_floor = rules["submission"], rules.get("active_share", {}).get("min", 0.20)
     official = all(d["receipt"] is not None for d in days) and bool(days)
+    manual = official and any(d["receipt"].get("manual") for d in days)    # 人工上傳紀錄：知道有沒有交，不知道官方警告
     ok = sum((d["receipt"] or {}).get("accepted", False) if official else d["submittable"] for d in days)
-    if official:
+    if official and not manual:
         warn_days = sum(bool(d["receipt"].get("warnings")) for d in days)
     else:
-        warn_days = sum(bool(d["warns"]) or not d["submittable"] for d in days)
+        warn_days = sum(bool(d["warns"]) or not d["submittable"] or (official and not d["receipt"]["accepted"])
+                        for d in days)
     total, need = sub["total_trading_days"], sub["min_successful_days"]
     return {
-        "official": official,
+        "official": official, "manual": manual,
         "ran": len(days), "ok": ok, "failed": len(days) - ok,
         "need": need, "total": total, "fail_budget": total - need - (len(days) - ok),
         "warn_days": warn_days, "warn_max": rules["warnings"]["max_before_disqualify"],

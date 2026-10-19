@@ -110,14 +110,15 @@ $("lede").textContent = days.length
 // ---- 指標卡
 (() => {
   if (!days.length) { $("tiles").innerHTML = `<div class="tile"><div class="empty">尚無資料</div></div>`; return; }
-  const est = C.official ? "官方回執" : "我方預估（尚無回執）";
+  const est = C.official ? (C.manual ? "依人工上傳紀錄" : "官方回執") : "我方預估（尚無上傳紀錄）";
+  const westim = C.official && !C.manual ? "官方回執" : "我方 validator 預估";
   const gap = navLast.top6 != null ? navLast.ret - navLast.top6 : null;
   const asMin = Math.min(...days.map(d => d.as_min ?? 1));
   const tiles = [
     ["累積報酬", spct(navLast.ret, 2), `淨值 ${yi(navLast.nav)}（${navLast.date}）`, navLast.ret >= 0 ? "ok" : "bad"],
     ["相對前 6 名門檻", gap == null ? "–" : spct(gap, 2), navLast.top6 == null ? "未提供行情" : `門檻 ${spct(navLast.top6, 2)}・等權 ${spct(navLast.bench, 2)}`, gap == null ? "" : gap >= 0 ? "ok" : "warn"],
     ["成功繳交", `${C.ok}/${C.total}`, `需 ≥ ${C.need}，還可失敗 ${Math.max(C.fail_budget, 0)} 天・${est}`, C.fail_budget <= 0 ? "bad" : C.failed ? "warn" : "ok"],
-    ["警告次數", `${C.warn_days}/${C.warn_max}`, `${C.warn_max} 次取消資格・${est}`, C.warn_days >= C.warn_max - 1 ? "bad" : C.warn_days ? "warn" : "ok"],
+    ["警告次數", `${C.warn_days}/${C.warn_max}`, `${C.warn_max} 次取消資格・${westim}`, C.warn_days >= C.warn_max - 1 ? "bad" : C.warn_days ? "warn" : "ok"],
     ["Active Share 最低", pct(last.as_min), `最差 ${last.as_worst || "–"}・全期最低 ${pct(asMin)}・連續違反 ${C.as_streak} 日`, C.as_streak ? "bad" : last.as_min < 0.3 ? "warn" : "ok"],
     ["科技類占比", pct(last.tech, 0), "說明書「以科技成長股為主」，下限 60%", last.tech < 0.6 ? "bad" : "ok"],
     ["自主校正", last.mode === "failsafe" ? "失效保護" : "加權", Object.entries(last.weights).filter(([, w]) => w > 0).map(([k, w]) => `${k} ${(w * 100).toFixed(0)}%`).join("・"), last.mode === "failsafe" ? "warn" : "ok"],
@@ -167,13 +168,13 @@ $("lede").textContent = days.length
   const head = `<tr><th>交易日</th><th class="r">前收淨值</th><th class="r">累積</th><th>繳交</th><th>校正</th><th class="r">Active Share</th><th class="r">科技</th><th class="r">持股</th><th class="r">現金</th><th>警告／告警</th></tr>`;
   const rows = days.slice().reverse().map(d => {
     const rec = d.receipt;
-    const sub = rec ? (rec.accepted ? `<span class="up">✓ 已收</span>` : `<span class="dn">✗ 拒收</span>`)
+    const sub = rec ? (rec.accepted ? `<span class="up">✓ ${rec.manual ? "已上傳" : "已收"}</span>` : `<span class="dn">✗ ${rec.manual ? "窗口外" : "拒收"}</span>`)
                     : (d.submittable ? `<span class="note">可提交</span>` : `<span class="dn">不可提交</span>`);
     const w = Object.entries(d.weights).filter(([, v]) => v > 0).map(([k, v]) => `${k} ${(v * 100).toFixed(0)}%`).join("・");
     const notes = [...(rec?.warnings || []).map(m => `<span class="dn">官方：${esc(m)}</span>`),
                    ...d.warns.map(m => `<span class="wn">${esc(m)}</span>`), ...d.alerts.map(m => esc(m))];
     const asCls = d.as_min != null && d.as_min < C.as_floor ? "dn" : "";
-    return `<tr><td class="num">${d.date}</td><td class="r num">${yi(d.nav)}</td><td class="r num ${d.nav >= D.initial ? "up" : "dn"}">${spct(d.nav / D.initial - 1, 2)}</td>
+    return `<tr><td class="num">${d.date}${d.version ? `<div class="note">版本 ${esc(d.version)}</div>` : ""}</td><td class="r num">${yi(d.nav)}</td><td class="r num ${d.nav >= D.initial ? "up" : "dn"}">${spct(d.nav / D.initial - 1, 2)}</td>
       <td>${sub}</td><td>${d.mode === "failsafe" ? `<span class="pill">失效保護</span>` : ""}${esc(w)}</td>
       <td class="r num ${asCls}">${pct(d.as_min)}</td><td class="r num">${pct(d.tech, 0)}</td><td class="r num">${d.holdings}</td><td class="r num">${pct(d.cash_pct)}</td>
       <td class="wrapc">${notes.join("<br>") || "—"}</td></tr>`;

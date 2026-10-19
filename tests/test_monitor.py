@@ -47,3 +47,22 @@ def test_build_reads_run_dirs(tmp_path):
     data = build(tmp_path, "2026-10-26", "2026-11-27", None)
     assert [p["ret"] for p in data["nav"]] == [0.0, 0.02]
     assert data["counters"]["ok"] == 2 and data["days"][1]["holdings"] == 1
+
+
+def test_reads_designated_version_and_upload_log(tmp_path):
+    """daily.py 的版面：versions/<HHMM>/ 放產出、SUBMIT.json 指定版本、submissions.jsonl 記人工上傳。"""
+    day = tmp_path / "2026-10-27"
+    for v, nav in (("1945", 1e9), ("2300", 9e8)):
+        p = day / "versions" / v
+        p.mkdir(parents=True)
+        (p / "ledger.json").write_text(json.dumps({"as_of": "2026-10-24", "nav_prev_close": nav, "cash": 5e7,
+                                                   "holdings": {}}), encoding="utf-8")
+        (p / "findings.json").write_text("[]", encoding="utf-8")
+        (p / "alerts.json").write_text(json.dumps([f"告警{v}"], ensure_ascii=False), encoding="utf-8")
+    (day / "SUBMIT.json").write_text(json.dumps({"version": "1945"}), encoding="utf-8")
+    (day / "submissions.jsonl").write_text(json.dumps({"in_window": True}) + "\n", encoding="utf-8")
+    data = build(tmp_path, "2026-10-26", "2026-11-27", None)
+    d = data["days"][0]
+    assert d["version"] == "1945" and d["nav"] == 1e9 and d["alerts"] == ["告警1945"]
+    c = data["counters"]
+    assert c["official"] and c["manual"] and c["ok"] == 1
