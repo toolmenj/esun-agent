@@ -1,7 +1,7 @@
 """每日主流程（執行機排程呼叫）：判斷交易日 → 產出 D-Plan → 把關 → 指定待上傳檔案 → 落盤 → 推播。
 
     python tools/daily.py produce                 # 19:45：明天是交易日就產出明天的 D-Plan
-    python tools/daily.py produce --rehearsal     # 開賽前演練：寫 logs/rehearsal/，不碰正式紀錄與 git
+    python tools/daily.py produce --rehearsal     # 強制演練：寫 logs/rehearsal/，不碰正式紀錄、不 push
     python tools/daily.py remind                  # 07:20：今天要上傳哪個檔案（再傳一次檔案）
     python tools/daily.py escalate                # 08:40：今天還沒有上傳紀錄就緊急告警
 
@@ -11,12 +11,14 @@
 - 一天只有一個正式版本：已有 SUBMIT.json 就略過（--force 重產）。每次執行存在 versions/<時分>/，
   通過把關的版本才複製到當日根目錄並寫 SUBMIT.json；人只上傳那一個檔案，不挑版本
 - 資料不是最新（前一交易日的行情沒抓到）時先補抓一次，仍不是最新就不產出、緊急告警，等下一次排程重試
-- 正式模式：只在 main、工作目錄乾淨時執行；跑前只快進 pull，跑後 commit 並 push logs/runs/<日期>/
+- 模式（--mode，預設 auto）：目標日在開賽前自動演練（logs/rehearsal/、不 push），從開賽日起自動正式
+- 只在 main、工作目錄乾淨時執行（演練也檢查）；跑前只快進 pull；正式模式跑後 commit 並 push logs/runs/<日期>/
 - 結束碼：0 完成或不需產出；1 有警告但已指定待上傳檔案；2 沒有可上傳的檔案（需要人處理）
 """
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -123,21 +125,31 @@ def summary(result: dict, ptr: dict) -> str:
     return "\n".join(lines)
 
 
-def produce(now: datetime, *, rehearsal=False, force=False, use_git=True, date_override=None,
+def is_rehearsal(t: str, mode: str) -> bool:
+    """mode：auto（目標日在開賽前就是演練）、rehearsal、live。auto 讓 10/26 晚上自動切成正式，不靠人記得改設定。"""
+    if mode == "auto":
+        return t < CONTEST[0]
+    return mode == "rehearsal"
+
+
+def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_override=None,
             runs=None, market=MARKET, cal_root=None, run=None, collect=None, clock_now=clock.now, log=print) -> int:
-    runs = Path(runs or (REHEARSAL if rehearsal else RUNS))
+    """rehearsal=None 依目標日自動判斷（見 is_rehearsal）。"""
     target = date.fromisoformat(date_override) if date_override else target_date(now, cal_root)
     if target is None:
         log(f"{now:%m/%d %H:%M} 明天不是交易日（或繳交窗口尚未開始），不產出")
         return 0
     t = target.isoformat()
+    if rehearsal is None:
+        rehearsal = is_rehearsal(t, "auto")
+    runs = Path(runs or (REHEARSAL if rehearsal else RUNS))
     if not rehearsal and not (CONTEST[0] <= t <= CONTEST[1]):
-        raise Stop(f"{t} 不在初賽期間 {CONTEST[0]}～{CONTEST[1]}：開賽前請用 --rehearsal 演練", code=0)
+        raise Stop(f"{t} 不在初賽期間 {CONTEST[0]}～{CONTEST[1]}：開賽前請用演練模式", code=0)
     if submit.ready(t, runs) and not force:
         log(f"{t} 已有待上傳檔案，略過（--force 重產）")
         return 0
-    if use_git and not rehearsal:
-        git_preflight()
+    if use_git:
+        git_preflight()                       # 演練也檢查（在 main、乾淨、可 pull），只是不 push
 
     as_of = expected_as_of(target, cal_root)
     if not data_ready(as_of, market):
@@ -146,6 +158,10 @@ def produce(now: datetime, *, rehearsal=False, force=False, use_git=True, date_o
             from core.data.collect import run_market as collect
         collect(as_of - timedelta(days=3), as_of, now)
         if not data_ready(as_of, market):
+            from core.data.collect import MARKET_READY
+            if as_of == now.date() and now.time() < MARKET_READY:
+                raise Stop(f"{t} 的 D-Plan 未產出：{as_of} 的收盤資料 {MARKET_READY:%H:%M} 後才抓得到，"
+                           f"排程 19:30 抓取、19:45 產出", code=0)
             raise Stop(f"{t} 的 D-Plan 未產出：{as_of} 收盤行情抓不到（資料源異常），下次排程會重試")
 
     version = f"{now:%H%M}"
@@ -220,21 +236,25 @@ def escalate(now: datetime, runs=RUNS, cal_root=None, log=print) -> int:
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("step", choices=("produce", "remind", "escalate"))
-    ap.add_argument("--rehearsal", action="store_true", help="演練：寫 logs/rehearsal/，不檢查 git、不 push")
+    ap.add_argument("--mode", choices=("auto", "rehearsal", "live"), default=os.environ.get("RUNNER_MODE", "auto"),
+                    help="auto：目標日在開賽前就演練（預設，可用環境變數 RUNNER_MODE 改）")
+    ap.add_argument("--rehearsal", action="store_true", help="等同 --mode rehearsal")
     ap.add_argument("--force", action="store_true", help="已有待上傳檔案也重新產出")
     ap.add_argument("--date", help="指定目標交易日（補產或演練用）")
     ap.add_argument("--no-git", action="store_true", help="不檢查 git、不 commit／push")
     args = ap.parse_args(argv)
     now = clock.now()
+    mode = "rehearsal" if args.rehearsal else args.mode
+    rehearsal = None if mode == "auto" else mode == "rehearsal"
     try:
         if args.step == "produce":
-            return produce(now, rehearsal=args.rehearsal, force=args.force, use_git=not args.no_git,
+            return produce(now, rehearsal=rehearsal, force=args.force, use_git=not args.no_git,
                            date_override=args.date)
-        runs = REHEARSAL if args.rehearsal else RUNS
+        runs = REHEARSAL if is_rehearsal(now.date().isoformat(), mode) else RUNS
         return (remind if args.step == "remind" else escalate)(now, runs)
     except Stop as exc:
         if exc.code:
-            notify.send(("［演練］" if args.rehearsal else "") + f"🚨 {exc}")
+            notify.send(("［演練］" if mode == "rehearsal" else "") + f"🚨 {exc}")
         print(str(exc), file=sys.stderr)
         return exc.code
     except calendar.CalendarError as exc:

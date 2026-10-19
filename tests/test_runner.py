@@ -166,7 +166,7 @@ def env(tmp_path, monkeypatch, cal):
                 "orders": 21, "no_trade": 0, "calibration": {"mode": "weighted"}, "tech_share": 0.9,
                 "active_share": {"min": 0.6}, "code_version": "git:abc1234"}
 
-    kw = dict(rehearsal=True, runs=tmp_path / "runs", market=market, cal_root=cal, run=fake_run,
+    kw = dict(rehearsal=True, use_git=False, runs=tmp_path / "runs", market=market, cal_root=cal, run=fake_run,
               clock_now=lambda: at(10, 27, 8, 0), log=lambda *a: None)
     return {"kw": kw, "calls": calls, "sent": sent, "market": market, "runs": tmp_path / "runs"}
 
@@ -210,6 +210,11 @@ def test_produce_refuses_outside_contest_unless_rehearsal(env):
     assert exc.value.code == 0 and env["calls"] == []
 
 
+def test_auto_mode_switches_on_contest_start():
+    assert daily.is_rehearsal("2026-10-23", "auto") and not daily.is_rehearsal("2026-10-27", "auto")
+    assert daily.is_rehearsal("2026-10-27", "rehearsal") and not daily.is_rehearsal("2026-10-20", "live")
+
+
 def test_remind_and_escalate(env, cal):
     runs = env["runs"]
     assert daily.remind(at(10, 27, 7, 20), runs, cal) == 2                  # 交易日卻沒有待上傳檔案
@@ -242,3 +247,50 @@ def test_notify_hides_token_in_errors(monkeypatch, capsys):
     assert notify.send("hi") is False
     err = capsys.readouterr().err
     assert "SECRET" not in err and "<token>" in err
+
+
+# ---------------------------------------------------------------- 執行機排程
+
+
+import scheduler  # noqa: E402
+
+
+def test_schedule_file_is_valid():
+    jobs = scheduler.load_jobs()
+    names = [j["name"] for j in jobs]
+    assert names[0] == "collect-morning" and "produce-evening" in names
+    evening = {j["name"]: j["_at"] for j in jobs}
+    assert evening["collect-evening"] < evening["produce-evening"]          # 先抓資料再產出
+    assert all(Path(ROOT / c).exists() for j in jobs for c in j["cmd"] if c.endswith(".py"))
+
+
+def test_due_and_catch_up():
+    job = {"name": "produce-evening", "at": "19:45", "_at": (19, 45), "grace_minutes": 720}
+    assert scheduler.due(job, at(10, 26, 19, 0), {}) is None                 # 還沒到
+    assert scheduler.due(job, at(10, 26, 19, 46), {}) == "run"
+    assert scheduler.due(job, at(10, 27, 2, 0), {}) is None                  # 隔天凌晨：新的一天還沒到 19:45
+    assert scheduler.due(job, at(10, 26, 23, 0), {"produce-evening": "2026-10-26"}) is None   # 今天跑過
+    short = {**job, "grace_minutes": 10}
+    assert scheduler.due(short, at(10, 26, 20, 0), {}) == "missed"           # 超過補跑時限
+
+
+def test_tick_runs_in_order_and_persists(tmp_path):
+    jobs = scheduler.load_jobs()
+    ran = []
+    state = {}
+    handled = scheduler.tick(jobs, at(10, 26, 19, 50), state, tmp_path, runner=lambda j, d: ran.append(j["name"]) or 0)
+    assert ran == ["collect-evening", "produce-evening"]                     # 早上的工作今天錯過太久 → 只記錄不跑
+    assert "escalate" in handled and "escalate" not in ran
+    again = scheduler.tick(jobs, at(10, 26, 19, 55), scheduler.load_state(tmp_path), tmp_path,
+                           runner=lambda j, d: ran.append(j["name"]) or 0)
+    assert again == [] and len(ran) == 2                                     # 重啟後不重跑
+
+
+def test_run_job_notifies_on_failure(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda text, file=None: sent.append(text) or True)
+    job = {"name": "collect-evening", "cmd": ["python", "-c", "import sys; print('TWSE 被擋'); sys.exit(1)"],
+           "notify_on_failure": True}
+    assert scheduler.run_job(job, tmp_path) == 1
+    assert "collect-evening" in sent[0] and "TWSE 被擋" in sent[0]
+    assert "TWSE 被擋" in next(tmp_path.glob("*.log")).read_text(encoding="utf-8")
