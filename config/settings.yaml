@@ -2,7 +2,7 @@ team_id: "TEAM_11105"               # 主辦方配發，勿自行改動
 timezone: "Asia/Taipei"
 initial_nav: 1000000000             # 初始 10 億虛擬本金（辦章四）
 contest:
-  start_date: "2026-10-26"          # TODO: 10/26 是否為光復節補假休市待確認
+  start_date: "2026-10-27"          # 10/26 光復節補假休市（TWSE 休市表）；第一個繳交窗口 10/26 19:30 起
   end_date: "2026-11-27"
 api:
   base_url: "https://esun-ai-challenge.tw/api"
