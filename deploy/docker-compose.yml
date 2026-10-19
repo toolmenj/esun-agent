@@ -1,0 +1,23 @@
+# 用法（在 repo 根目錄）：docker compose -f deploy/docker-compose.yml up -d
+services:
+  runner:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: esun-runner:latest
+    container_name: esun-runner
+    restart: unless-stopped
+    init: true
+    # 以主機使用者身分執行：data/、logs/ 的檔案擁有者與主機一致，git 也不會因擁有者不同而拒絕
+    user: "${RUNNER_UID:-1000}:${RUNNER_GID:-1000}"
+    env_file: ../.env
+    environment:
+      TZ: Asia/Taipei
+      HOME: /app/data/home
+    volumes:
+      - ..:/app
+      # deploy key（建議）：主機上放在 repo 以外的地方，權限 600
+      - ${DEPLOY_KEY_PATH:-/dev/null}:/run/secrets/deploy_key:ro
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
