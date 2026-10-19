@@ -10,9 +10,9 @@
 stages:
   - id: evening
     at: "19:45"                       # 19:30 先 collect（收盤行情、三大法人、重訊）
-    depends_on_llm: false
+    depends_on_llm: true              # RUNNER_LLM=1（預設）；LLM 失敗時當天不做事件調整、照常產出並告警
     target: 明天是交易日才產出明天的 D-Plan（core/data/calendar.py）
-    description: 規則版。前一交易日收盤資料 + 機器學習排序與自主校正 + 正式組合建構，產出完整證據鏈
+    description: 前一交易日收盤資料 + 機器學習排序與自主校正 + LLM 事件否決（19:30 前的重訊與處置股）+ 正式組合建構
     on_failure: 推播告警；07:20 自動補產
 
   - id: morning_catch_up
@@ -21,8 +21,8 @@ stages:
     description: 只在前一晚沒有成功指定待上傳檔案時補產（已有就略過，不產第二版）
     on_failure: 07:25 推播「今天沒有可上傳的 D-Plan」緊急告警
 
-  # 暫停：LLM 事件否決尚未接上重訊（#21），美股／ADR／夜盤資料未實作。
-  # 現在多跑一段結果與 evening 相同，只會增加人工上傳的負擔。#21 完成且有自動提交 API 後再啟用：
+  # 暫停：人工上傳時一天只能指定一個版本（否則等於讓人挑版本），19:30 之後到隔天早上的重訊因此不會進入當天的決策；
+  # 美股／ADR／夜盤資料也未實作。主辦方提供自動提交 API 後再啟用（自動取最後一個通過把關的版本）：
   # - id: full_analysis   at: "23:00"  depends_on_llm: true
   # - id: final_refresh   at: "07:30"  depends_on_llm: true
 

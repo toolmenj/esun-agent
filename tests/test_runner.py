@@ -153,10 +153,11 @@ def env(tmp_path, monkeypatch, cal):
     monkeypatch.setattr(notify, "send", lambda text, file=None: sent.append((text, file)) or True)
     market = tmp_path / "market"
     (market / "daily").mkdir(parents=True)
-    calls = []
+    calls, llm = [], []
 
-    def fake_run(t, out_dir, runs_dir, quiet):
+    def fake_run(t, out_dir, runs_dir, quiet, use_llm=False):
         calls.append(t)
+        llm.append(use_llm)
         out_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy(GOLDEN, out_dir / GOLDEN.name)
         (out_dir / "findings.json").write_text("[]", encoding="utf-8")
@@ -168,7 +169,7 @@ def env(tmp_path, monkeypatch, cal):
 
     kw = dict(rehearsal=True, use_git=False, runs=tmp_path / "runs", market=market, cal_root=cal, run=fake_run,
               clock_now=lambda: at(10, 27, 8, 0), log=lambda *a: None)
-    return {"kw": kw, "calls": calls, "sent": sent, "market": market, "runs": tmp_path / "runs"}
+    return {"kw": kw, "calls": calls, "llm": llm, "sent": sent, "market": market, "runs": tmp_path / "runs"}
 
 
 def test_produce_promotes_one_version(env):
@@ -180,6 +181,15 @@ def test_produce_promotes_one_version(env):
     assert env["sent"][0][1] == day / GOLDEN.name                          # 推播附上要上傳的那一個檔案
     assert daily.produce(at(10, 26, 20, 30), **env["kw"]) == 0              # 已有待上傳檔案：不產第二版
     assert env["calls"] == ["2026-10-27"]
+
+
+def test_produce_uses_llm_by_default(env, monkeypatch):
+    (env["market"] / "daily" / "20261023.json").write_text("{}", encoding="utf-8")
+    monkeypatch.delenv("RUNNER_LLM", raising=False)
+    daily.produce(at(10, 26, 19, 45), **env["kw"])
+    monkeypatch.setenv("RUNNER_LLM", "0")
+    daily.produce(at(10, 26, 19, 45), force=True, **env["kw"])
+    assert env["llm"] == [True, False]
 
 
 def test_produce_stale_data_stops(env):

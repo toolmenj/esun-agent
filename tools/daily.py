@@ -122,6 +122,10 @@ def summary(result: dict, ptr: dict) -> str:
              f"校正模式 {result['calibration'].get('mode')}，科技類占比 {result['tech_share']:.0%}，"
              f"Active Share 最低 {result['active_share'].get('min')}",
              f"持股來源 {rec.get('source')}，版本 {ptr['version']}，{result['code_version']}"]
+    if "news" in result:
+        adj = result.get("event_adjust") or {}
+        lines.append(f"事件否決：讀 {result['news']} 則重訊／處置，"
+                     + ("、".join(f"{t} {a}" for t, a in adj.items()) if adj else "沒有調整"))
     return "\n".join(lines)
 
 
@@ -132,9 +136,15 @@ def is_rehearsal(t: str, mode: str) -> bool:
     return mode == "rehearsal"
 
 
-def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_override=None,
+def llm_enabled() -> bool:
+    """LLM 事件否決（#21）：預設開啟；RUNNER_LLM=0 關閉。LLM 失敗時 run_day 當天不做事件調整、照常產出並告警。"""
+    return os.environ.get("RUNNER_LLM", "1").strip() not in ("0", "false", "no", "")
+
+
+def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_override=None, use_llm=None,
             runs=None, market=MARKET, cal_root=None, run=None, collect=None, clock_now=clock.now, log=print) -> int:
-    """rehearsal=None 依目標日自動判斷（見 is_rehearsal）。"""
+    """rehearsal=None 依目標日自動判斷（見 is_rehearsal）；use_llm=None 讀 RUNNER_LLM（預設開啟）。"""
+    use_llm = llm_enabled() if use_llm is None else use_llm
     target = date.fromisoformat(date_override) if date_override else target_date(now, cal_root)
     if target is None:
         log(f"{now:%m/%d %H:%M} 明天不是交易日（或繳交窗口尚未開始），不產出")
@@ -169,7 +179,7 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
     if run is None:
         from run_day import run_day as run
     try:
-        result = run(t, out_dir=out_dir, runs_dir=runs, quiet=True)
+        result = run(t, use_llm=use_llm, out_dir=out_dir, runs_dir=runs, quiet=True)
     except SystemExit as exc:
         raise Stop(f"{t} run_day 停止：{exc}")
     except Exception as exc:  # noqa: BLE001 — 任何例外都要推播，不能靜默
