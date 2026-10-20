@@ -21,6 +21,7 @@ import json
 import math
 import subprocess
 import sys
+from dataclasses import asdict
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -38,6 +39,7 @@ from core.ledger.settlement import LiveLedger, SimLedger  # noqa: E402
 from core.models.ml_rank import snapshot_panels  # noqa: E402
 from core.models.event_veto import load_rules  # noqa: E402
 from core.models.signals import build_signals  # noqa: E402
+from core.portfolio import active_share as AS  # noqa: E402
 from core.portfolio.construct import load_params, plan_trades  # noqa: E402
 
 SCHEMA = ROOT / "docs" / "official" / "D-Plan.schema.json"
@@ -124,10 +126,27 @@ def write_json(path, obj):
     Path(path).write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, ledger=None, out_dir=None, runs_dir=None):
+class _Unavailable:
+    """Active Share benchmark 抓取失敗時傳給 plan_trades：一讀取就拋出原本的例外，讓合規檢查走同一條失敗路徑。"""
+    def __init__(self, exc):
+        self.exc = exc
+
+    def __getattr__(self, name):
+        raise self.exc
+
+    def __iter__(self):
+        raise self.exc
+
+
+def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, ledger=None, out_dir=None, runs_dir=None,
+            news=None, benchmarks=None, llm_client=None, timestamps=None):
     """out_dir：這次執行的產出目錄（tools/daily.py 給 <runs>/<日期>/versions/<時分>/）；
-    runs_dir：正式帳本接續的目錄（預設 logs/runs；演練用 logs/rehearsal，不汙染正式紀錄）。"""
-    started = now_ts()
+    runs_dir：正式帳本接續的目錄（預設 logs/runs；演練用 logs/rehearsal，不汙染正式紀錄）。
+
+    以下四個參數給 tools/replay_day.py 重放用（正式執行不傳）：
+    news：事件否決用的重訊（不讀 data/news/）；benchmarks：Active Share benchmark（不連 MoneyDJ）；
+    llm_client：錄製回應的 LLM 客戶端（不呼叫 API）；timestamps：(run_started_at, run_completed_at)。"""
+    started = timestamps[0] if timestamps else now_ts()
     snaps = snaps or load_history()
     dates = [s.date for s in snaps]
     prior = [d for d in dates if d < trade_date]
@@ -154,22 +173,33 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
     write_json(out_dir / "ledger.json", settled.record)
     holdings, ctx_cash = settled.holdings, settled.cash
 
-    news, news_alert = load_day_news(as_of) if use_llm else ([], None)
+    if news is not None:
+        news, news_alert = list(news), None
+    else:
+        news, news_alert = load_day_news(as_of) if use_llm else ([], None)
     llm_alerts = [news_alert] if news_alert else []
     if use_llm:
-        load_secrets()                                          # ANTHROPIC_API_KEY（config/secrets.env）
+        if llm_client is None:
+            load_secrets()                                      # ANTHROPIC_API_KEY（config/secrets.env）
         write_json(out_dir / "news.json", [{"published_at": n.published_at, "tickers": n.tickers, "title": n.title,
                                             "url": n.url, "authority": n.authority} for n in news])
+        write_json(out_dir / "news_items.json", [asdict(n) for n in news])     # 全文：重放輸入（只進封存，不進 git）
     signals = build_signals(history, news=news, holdings=list(holdings), use_llm=use_llm, log_dir=out_dir,
-                            alerts=llm_alerts)
+                            alerts=llm_alerts, client=llm_client)
     calibration = json.loads((out_dir / "calibration.json").read_text(encoding="utf-8"))
 
     nav = ctx_cash + sum(n * prev_close[t] for t, n in holdings.items())
     params = load_params()
     dsr = settled.days_since_rebalance
     rebalance_day = dsr is None or dsr + 1 >= params.rebalance_every
+    bench_day = clock.today().isoformat()
+    if benchmarks is None and not simulate:
+        try:                                                    # 明確指定日期抓取，封存時才知道用的是哪一份快取
+            benchmarks = AS.fetch_benchmarks(day=bench_day)
+        except Exception as exc:                                # noqa: BLE001  交給合規檢查回報 error
+            benchmarks = _Unavailable(exc)
     tp = plan_trades(signals, holdings, prev_close, nav, rebalance_day,
-                     failsafe=calibration.get("mode") == "failsafe", params=params)
+                     failsafe=calibration.get("mode") == "failsafe", params=params, benchmarks=benchmarks)
     trade, reasons = tp.trade, tp.reasons
     write_json(out_dir / "theme.json", tp.theme)
     write_json(out_dir / "active_share.json", {k: v for k, v in tp.active_share.items() if k != "swapped_out"})
@@ -186,7 +216,7 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
                      theme_note=f"委託後持股中科技類（電子 8 產業）權重占 {tp.theme['after']:.0%}，符合說明書「以科技成長股為主」。",
                      model_version=yaml.safe_load((ROOT / "config" / "models.yaml").read_text(encoding="utf-8"))["llm"]["model"],
                      code_version=code_version(), run_started_at=started)
-    ctx.run_completed_at = now_ts()
+    ctx.run_completed_at = timestamps[1] if timestamps else now_ts()
     plan = build_dplan(ctx)
     path = out_dir / f"D-Plan_{ctx.team_id}_{trade_date}.json"
     path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -209,7 +239,10 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
               "tech_share": tp.theme["after"], "ledger": settled.record.get("source"), "alerts": alerts,
               "dplan_path": str(path), "snapshot_hash": last.snapshot_hash, "code_version": ctx.code_version,
               "run_started_at": started, "run_completed_at": ctx.run_completed_at,
-              "news": len(news), "event_adjust": {t: a.action for t, a in signals.event_adjust.items()}}
+              "news": len(news), "event_adjust": {t: a.action for t, a in signals.event_adjust.items()},
+              "use_llm": use_llm, "benchmarks_day": None if simulate else bench_day,
+              "settled": {"holdings": holdings, "cash": settled.cash, "days_since_rebalance": dsr,
+                          "alerts": list(settled.alerts), "record": settled.record}}
     if simulate:
         snap = next((s for s in snaps if s.date == trade_date), None)
         if snap is None:

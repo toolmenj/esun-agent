@@ -125,8 +125,11 @@ L6 維運   tools/daily.py  每日主流程、交易日曆、提交前把關、�
 辦法五(三)：繳交內容須透過 AI Agent 產製，不可透過人為方式產製。
 本專案的人機界線如下，三項皆可驗證：
 
-1. **確定性重放** — 給定當日資料快照，重跑可重現逐位元相同的 D-Plan
-   （`tools/replay_day.py`，LLM 原始回應錄製落盤，重放時讀錄製檔而非重新呼叫）
+1. **確定性重放** — 每次產出都把用到的輸入封存（行情、重訊全文、Active Share benchmark、LLM 原始請求與回應、
+   完整精度的結算持股與現金、時間戳記），清單 `logs/runs/<日期>/versions/<時分>/inputs.json` 進 git、內容進
+   `data/archive`（`core/ops/archive.py`）。`python tools/replay_day.py <日期>` 在當天的 commit 開暫時 worktree 重跑，
+   LLM 讀錄製回應而非重新呼叫，與當天的 D-Plan 逐位元比對；`--export` 打包全部封存供審查。
+   外部服務故障時的降級行為見 `workflow/drills.md`（`python tools/drill.py`）
 2. **版本對帳** — 每份 D-Plan 的 `agent_metadata.code_version` 對應當天實際執行的 git commit；
    初賽期間不改寫歷史，無改動日亦有 commit
 3. **選版自動化** — 每個交易日由程式指定唯一一個通過提交前把關的版本（`SUBMIT.json`，含檔案 hash），

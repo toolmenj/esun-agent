@@ -177,10 +177,13 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
 
     version = f"{now:%H%M}"
     out_dir = runs / t / "versions" / version
+    out_dir.mkdir(parents=True, exist_ok=True)
     if run is None:
         from run_day import run_day as run
+    from core.store.snapshot import load_snapshots
+    snaps = load_snapshots(market, until=as_of.isoformat()) or None   # 只讀依據日以前：正式執行與重放讀到同一份資料
     try:
-        result = run(t, use_llm=use_llm, out_dir=out_dir, runs_dir=runs, quiet=True)
+        result = run(t, use_llm=use_llm, out_dir=out_dir, runs_dir=runs, quiet=True, snaps=snaps)
     except SystemExit as exc:
         raise Stop(f"{t} run_day 停止：{exc}")
     except Exception as exc:  # noqa: BLE001 — 任何例外都要推播，不能靜默
@@ -188,8 +191,15 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
         raise Stop(f"{t} run_day 發生錯誤：{type(exc).__name__}: {exc}")
     if result["as_of"] != as_of.isoformat():
         result["alerts"].append(f"依據日 {result['as_of']} 不是預期的 {as_of}（交易所臨時休市？）")
-    (out_dir / "run.json").write_text(json.dumps({**result, "version": version, "rehearsal": rehearsal},
+    (out_dir / "run.json").write_text(json.dumps({**{k: v for k, v in result.items() if k != "settled"},
+                                                  "version": version, "rehearsal": rehearsal},
                                                  ensure_ascii=False, indent=1), encoding="utf-8")
+    if "settled" in result:                   # 重放封存（#26）：失敗不擋上傳，但要告警，12/2 審查需要它
+        try:
+            from core.ops import archive
+            archive.record(out_dir, result, market=market, active_etf=ROOT / "data" / "active_etf")
+        except Exception as exc:  # noqa: BLE001
+            result["alerts"].append(f"重放輸入封存失敗：{type(exc).__name__}: {exc}")
 
     blocks, warns = submit.preflight(Path(result["dplan_path"]), t, now=clock_now(), cal_root=cal_root)
     if blocks:

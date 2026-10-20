@@ -96,6 +96,10 @@ bash deploy/status.sh      # 排程是否在跑、今天各工作狀態、最近
 | 停止／重新啟動 | `bash deploy/stop.sh`、`bash deploy/start.sh` |
 | 更新程式 | 不用手動：每次產出前會 `git pull --ff-only`。`requirements.txt` 有變動時：`bash deploy/setup.sh` 後 `stop` 再 `start` |
 
+**重放封存要保留**：`data/archive/`（每次產出用到的輸入，12/2 資格審查重放用，約首日 5 MB、之後每天增加不多）
+不在 git 裡，不可刪除；每週備份一次：`.venv/bin/python tools/replay_day.py --export ~/replay_archive_$(date +%F).tar.gz`。
+抽查某天能否重放：`.venv/bin/python tools/replay_day.py <交易日>`（逐位元相同才算通過）。
+
 **容器重啟後**：容器沒有 systemd，排程不會自己起來，要再執行一次 `bash deploy/start.sh`（錯過的工作會在時限內補跑）。
 每天 12:00 的心跳就是用來發現這件事：沒收到就登入檢查。
 
