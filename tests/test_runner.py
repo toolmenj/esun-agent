@@ -21,6 +21,7 @@ from core.ops import clock, notify  # noqa: E402
 FIX = Path(__file__).parent / "fixtures" / "data"
 GOLDEN = Path(__file__).parent / "golden" / "D-Plan_TEAM_042_2026-10-27.json"
 HOLIDAYS = json.loads((FIX / "twse_holiday_schedule.json").read_text(encoding="utf-8"))
+DAY_1023 = json.dumps({"date": "2026-10-23", "quotes": {}, "inst_net_shares": {}})
 
 
 def at(m, d, h=0, mi=0):
@@ -155,7 +156,7 @@ def env(tmp_path, monkeypatch, cal):
     (market / "daily").mkdir(parents=True)
     calls, llm = [], []
 
-    def fake_run(t, out_dir, runs_dir, quiet, use_llm=False):
+    def fake_run(t, out_dir, runs_dir, quiet, use_llm=False, **kw):
         calls.append(t)
         llm.append(use_llm)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -173,7 +174,7 @@ def env(tmp_path, monkeypatch, cal):
 
 
 def test_produce_promotes_one_version(env):
-    (env["market"] / "daily" / "20261023.json").write_text("{}", encoding="utf-8")
+    (env["market"] / "daily" / "20261023.json").write_text(DAY_1023, encoding="utf-8")
     assert daily.produce(at(10, 26, 19, 45), **env["kw"]) == 0
     day = env["runs"] / "2026-10-27"
     assert (day / "SUBMIT.json").exists() and (day / "ledger.json").exists() and (day / "portfolio.json").exists()
@@ -184,7 +185,7 @@ def test_produce_promotes_one_version(env):
 
 
 def test_produce_uses_llm_by_default(env, monkeypatch):
-    (env["market"] / "daily" / "20261023.json").write_text("{}", encoding="utf-8")
+    (env["market"] / "daily" / "20261023.json").write_text(DAY_1023, encoding="utf-8")
     monkeypatch.delenv("RUNNER_LLM", raising=False)
     daily.produce(at(10, 26, 19, 45), **env["kw"])
     monkeypatch.setenv("RUNNER_LLM", "0")
@@ -206,7 +207,7 @@ def test_produce_typhoon_closure_counts_as_ready(env):
 
 
 def test_produce_blocked_version_is_not_promoted(env, monkeypatch):
-    (env["market"] / "daily" / "20261023.json").write_text("{}", encoding="utf-8")
+    (env["market"] / "daily" / "20261023.json").write_text(DAY_1023, encoding="utf-8")
     monkeypatch.setattr(submit, "preflight", lambda *a, **k: (["結構檢查 C1：schema"], []))
     with pytest.raises(daily.Stop, match="未通過提交前檢查"):
         daily.produce(at(10, 26, 19, 45), **env["kw"])
@@ -229,7 +230,7 @@ def test_remind_and_escalate(env, cal):
     runs = env["runs"]
     assert daily.remind(at(10, 27, 7, 20), runs, cal) == 2                  # 交易日卻沒有待上傳檔案
     assert "沒有可上傳" in env["sent"][-1][0]
-    (env["market"] / "daily" / "20261023.json").write_text("{}", encoding="utf-8")
+    (env["market"] / "daily" / "20261023.json").write_text(DAY_1023, encoding="utf-8")
     daily.produce(at(10, 26, 19, 45), **env["kw"])
     assert daily.remind(at(10, 27, 7, 20), runs, cal) == 0 and env["sent"][-1][1] is not None
     assert daily.escalate(at(10, 27, 8, 40), runs, cal) == 2
@@ -307,7 +308,7 @@ def test_run_job_notifies_on_failure(tmp_path, monkeypatch):
 
 
 def test_heartbeat(env, cal):
-    (env["market"] / "daily" / "20261023.json").write_text("{}", encoding="utf-8")
+    (env["market"] / "daily" / "20261023.json").write_text(DAY_1023, encoding="utf-8")
     daily.heartbeat(at(10, 24, 12, 0), env["runs"], env["market"], cal, log=lambda *a: None)
     text = env["sent"][-1][0]
     assert "執行機正常" in text and "20261023" in text and "明天不是交易日" in text   # 週六中午

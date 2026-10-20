@@ -19,3 +19,8 @@ logs/dryrun_state*.json
 
 # 開賽前的每日流程演練（tools/daily.py --rehearsal），不是正式稽核證據
 logs/rehearsal/
+
+# 重放輸入（#26）：大檔只進 data/archive 倉庫，git 裡只有 inputs.json 記錄的 hash
+logs/runs/*/versions/*/news_items.json
+logs/runs/*/versions/*/event_veto_*.json
+!logs/runs/*/versions/*/event_veto_error.json
