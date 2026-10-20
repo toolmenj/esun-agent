@@ -38,3 +38,8 @@ jobs:
     at: "08:40"
     grace_minutes: 10
     cmd: [python, tools/daily.py, escalate]
+
+  - name: heartbeat               # 每天中午報平安；哪天沒收到，就是執行機停了（容器重啟後要 bash deploy/start.sh）
+    at: "12:00"
+    grace_minutes: 120
+    cmd: [python, tools/daily.py, heartbeat]
