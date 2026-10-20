@@ -157,6 +157,7 @@ def version_dir(trade_date: str, runs: Path, version: str | None) -> Path:
 def replay(vdir: Path, keep: bool = False, log=print) -> dict:
     from core.ops import archive
 
+    vdir = Path(vdir).resolve()            # 重放在 worktree 裡執行（工作目錄不同），路徑一律用絕對路徑
     man = json.loads((vdir / "inputs.json").read_text(encoding="utf-8"))
     lost = archive.missing(man)
     if lost:
