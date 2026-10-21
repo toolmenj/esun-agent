@@ -8,11 +8,12 @@
   ① 事件否決（veto）的持股出清；事件降權（downweight）且偏離超過帶寬者減到降權後目標
   ② 單檔 > trim_at 減回核心目標
   ③ 出清後檔數不足下限時，依排名補衛星
-最後套 D-Plan schema 30 筆決策上限：出清、新建優先，其次偏離大者；超出的延到下次。
+最後套 D-Plan schema 決策上限（v4.3 為 60，全部換股 22 出＋22 進也放得下）：出清、新建優先，其次偏離大者；
+超出的延到下次，但延後時不得讓持股檔數跌破下限（出清太多、新建被延後會記警告）。
 """
 
 from core.contracts import SignalSet, TargetWeights
-from core.portfolio.construct import MAX_DECISIONS, Params, ranked
+from core.portfolio.construct import MAX_DECISIONS, Params, ranked, ranked_buyable
 
 
 def apply_rebalance(signals: SignalSet, holdings: dict[str, int], prev_close: dict[str, float], nav: float,
@@ -46,7 +47,7 @@ def apply_rebalance(signals: SignalSet, holdings: dict[str, int], prev_close: di
             else:
                 reasons[t] = "top_ranked" if t in order[:params.keep_top] else "watch"
         remaining = len(holdings) - sum(1 for w in trade.values() if w == 0)
-        for t in order:                                          # 出清後檔數不足：依排名補足衛星
+        for t in ranked_buyable(signals, prev_close, nav, params, failsafe):   # 出清後檔數不足：依排名補足衛星（要買得到一張）
             if remaining >= params.min_count:
                 break
             if t not in holdings and t not in trade:
@@ -57,6 +58,13 @@ def apply_rebalance(signals: SignalSet, holdings: dict[str, int], prev_close: di
         new_or_exit = (t in holdings) != (trade[t] > 0)
         return (0 if new_or_exit else 1, -abs(cur_w.get(t, 0) - trade[t]))
     kept = sorted(trade, key=priority)[:MAX_DECISIONS]
+    if len(kept) < len(trade):                                   # 截斷後檔數仍須 ≥ 下限：多餘的出清延後
+        count = len(holdings) + sum(1 for t in kept if t not in holdings) - sum(1 for t in kept if trade[t] == 0)
+        for t in [t for t in reversed(kept) if trade[t] == 0 and t in holdings]:
+            if count >= params.min_count:
+                break
+            kept.remove(t)
+            count += 1
     for t in set(trade) - set(kept):
         if t in holdings:
             reasons[t] = "watch"

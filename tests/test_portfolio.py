@@ -106,14 +106,6 @@ def test_non_rebalance_day_refills_to_min_count():
     assert trade[order[0]] == 0.0 and len(new) == 1 and new[0] == order[20]
 
 
-def test_decision_cap_30_prioritises_exits_and_entries():
-    order = TECH[:80]
-    h = held({t: 0.04 for t in order[50:72]})                 # 22 檔全部跌出 → 全出清 + 22 檔新建 = 44 筆
-    tw = target_weights(signals(order), h, P)
-    trade, reasons = apply_rebalance(signals(order), h, prices(order), NAV, tw, P)
-    assert len(trade) == 30
-
-
 def test_plan_trades_full_pipeline_compliant():
     order = TECH[:60]
     tp = plan_trades(signals(order), {}, prices(order), NAV, rebalance_day=True, benchmarks={})
@@ -126,6 +118,31 @@ def test_precheck_flags_count_weight_cash():
     assert any("1 檔" in m for m in msgs) and any("超過上限" in m for m in msgs) and any("現金" in m for m in msgs)
 
 
+def test_full_turnover_fits_in_60_and_count_never_below_min(monkeypatch):
+    """schema v4.3 決策上限 60：22 檔全換（44 筆）一次做完；若上限較小，延後的必須是出清而非新建，檔數不得跌破 20。"""
+    order = TECH[:80]
+    h = held({t: 0.04 for t in order[50:72]})
+    tw = target_weights(signals(order), h, P)
+    trade, _ = apply_rebalance(signals(order), h, prices(order), NAV, tw, P)
+    assert len(trade) == 44
+    import core.portfolio.rebalance as rb
+    monkeypatch.setattr(rb, "MAX_DECISIONS", 30)
+    trade, _ = apply_rebalance(signals(order), h, prices(order), NAV, tw, P)
+    after = len(h) + sum(1 for t in trade if t not in h) - sum(1 for t, w in trade.items() if w == 0)
+    assert len(trade) <= 30 and after >= P.min_count
+
+
+def test_high_priced_stock_not_used_as_satellite():
+    """衛星 0.88% 買不到一張的高價股（如 5274 信驊 15,900 元）不能進衛星，否則委託 0 股、持股短少。"""
+    order = TECH[:40]
+    px = prices(order)
+    px[order[15]] = 15_900.0                                    # 第 16 名：衛星區
+    tp = plan_trades(signals(order), {}, px, NAV, True, params=P, benchmarks={})
+    assert order[15] not in tp.target.weights and len(tp.target.weights) == 22
+    assert all(int(w * NAV / px[t] // 1000) >= 1 for t, w in tp.target.weights.items())
+    px[order[0]] = 15_900.0                                     # 核心 8.6% 買得到 5 張，照常
+    tp = plan_trades(signals(order), {}, px, NAV, True, params=P, benchmarks={})
+    assert order[0] in tp.target.weights
 def test_plan_trades_frozen_places_no_orders():
     """沒有資料包（#45）：即使有否決事件、權重超限，也不下委託；主題占比與 Active Share 只回報。"""
     order = TECH[:40]
