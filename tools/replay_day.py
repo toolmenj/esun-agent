@@ -116,7 +116,8 @@ def inner(manifest_path: Path, inputs: Path, out: Path) -> dict:
     llm = ReplayLLM(inputs / "llm")
     result = run_day(man["trade_date"], use_llm=man["use_llm"], snaps=snaps, quiet=True,
                      ledger=ReplayLedger(man["settled"]), out_dir=out, runs_dir=out, news=news,
-                     benchmarks=benchmarks, llm_client=llm, timestamps=tuple(man["timestamps"]))
+                     benchmarks=benchmarks, llm_client=llm, timestamps=tuple(man["timestamps"]),
+                     news_until=man.get("news_until"))
     replayed = Path(result["dplan_path"]).read_bytes()
     sha = hashlib.sha256(replayed).hexdigest()
     env = archive.environment()

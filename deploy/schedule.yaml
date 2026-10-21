@@ -44,6 +44,11 @@ jobs:
     grace_minutes: 60
     cmd: [python, tools/daily.py, produce]
 
+  - name: recheck-morning         # 盤前重訊重跑事件否決（#47）：事件調整不同才改版，失敗沿用晚上版本
+    at: "07:22"
+    grace_minutes: 60
+    cmd: [python, tools/daily.py, recheck]
+
   - name: remind
     at: "07:25"
     grace_minutes: 30
