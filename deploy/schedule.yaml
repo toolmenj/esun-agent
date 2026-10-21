@@ -18,6 +18,21 @@ jobs:
     grace_minutes: 720
     cmd: [python, tools/daily.py, produce]
 
+  - name: produce-retry-1         # 晚上沒有資料包時不產出；轉傳後由這三次重跑（已產出就略過）
+    at: "20:30"
+    grace_minutes: 50
+    cmd: [python, tools/daily.py, produce]
+
+  - name: produce-retry-2
+    at: "21:30"
+    grace_minutes: 50
+    cmd: [python, tools/daily.py, produce]
+
+  - name: produce-retry-3
+    at: "22:30"
+    grace_minutes: 50
+    cmd: [python, tools/daily.py, produce]
+
   - name: collect-morning
     at: "07:15"
     grace_minutes: 60

@@ -1,4 +1,5 @@
-"""推播到手機（Telegram bot）。失敗告警、每日摘要、把當天要上傳的 D-Plan 檔案直接傳到手機。
+"""推播到手機（Telegram bot）。失敗告警、每日摘要、把當天要上傳的 D-Plan 檔案直接傳到手機；
+反方向收下人轉傳給 bot 的資料包（fetch_documents）。
 
 設定（.env 或 config/secrets.env，不進版控）：
     TELEGRAM_BOT_TOKEN=<向 @BotFather 申請>
@@ -21,6 +22,7 @@ import requests
 from core.ledger.api import load_secrets
 
 API = "https://api.telegram.org/bot{token}/{method}"
+FILE = "https://api.telegram.org/file/bot{token}/{path}"
 MAX_TEXT = 4000          # Telegram 上限 4096
 MAX_CAPTION = 1000       # 檔案說明上限 1024
 
@@ -78,6 +80,36 @@ def whoami() -> list[tuple[str, str]]:
         if chat:
             seen[str(chat["id"])] = chat.get("title") or chat.get("username") or chat.get("first_name", "")
     return list(seen.items())
+
+
+def fetch_documents(dest: Path | str) -> list[Path]:
+    """收下 TELEGRAM_CHAT_ID 這個聊天室傳給 bot 的 .json 檔，原樣存進 dest（檔名前加訊息編號）。
+    只收這個聊天室：其他人傳給 bot 的一律略過。處理過的訊息記在 dest/.telegram_offset，不會重複下載。
+    回傳這次新存的檔案；未設定時回傳空清單，失敗丟 RuntimeError（訊息已遮掉 token）。"""
+    token, chat = _config()
+    if not token or not chat:
+        return []
+    dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    mark = dest / ".telegram_offset"
+    offset = int(mark.read_text()) if mark.exists() else 0
+    saved = []
+    for u in _call("getUpdates", token, {"offset": offset, "timeout": 0})["result"]:
+        msg = u.get("message") or {}
+        doc = msg.get("document") or {}
+        name = Path(doc.get("file_name", "")).name
+        if str(msg.get("chat", {}).get("id")) == str(chat) and name.lower().endswith(".json"):
+            path = _call("getFile", token, {"file_id": doc["file_id"]})["result"]["file_path"]
+            try:
+                r = requests.get(FILE.format(token=token, path=path), timeout=30)
+                r.raise_for_status()
+            except requests.RequestException as exc:
+                raise RuntimeError(str(exc).replace(token, "<token>")) from None
+            p = dest / f"{u['update_id']}_{name}"
+            p.write_bytes(r.content)
+            saved.append(p)
+        mark.write_text(str(u["update_id"] + 1))
+    return saved
 
 
 def main(argv=None):

@@ -7,7 +7,7 @@
 
 這是 Part D 的端到端骨架：
 - 資料：Part A 正式資料層（core/store/snapshot.py，先跑 python -m core.data.collect）；--data research 改讀研究資料
-- 帳本：正式執行以 GET /api/portfolio/holdings/ 為準（core/ledger/settlement.LiveLedger，失敗走保守持股並告警）；
+- 帳本：正式執行以主辦方資料包為準（core/ledger/settlement.LiveLedger，沒有資料包走保守持股並告警）；
         --simulate 由 SimLedger 扮演主辦方模擬成交，帳本在 logs/dryrun_state.json
 - 組合：core/portfolio/construct.plan_trades（目標組合 → 再平衡 → 產業占比 → Active Share → 合規預檢）
 - 證據鏈：固定模板（core/dplan/build.py）；之後可改由 skills/ 的 LLM 版本撰寫

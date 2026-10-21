@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from core.data import calendar  # noqa: E402
 from core.dplan import submit  # noqa: E402
-from core.ledger.api import HoldingsAPIError  # noqa: E402
+from core.ledger.datapack import DataPackError  # noqa: E402
 from core.ledger.settlement import LiveLedger  # noqa: E402
 from core.ops import clock, notify  # noqa: E402
 from core.store.snapshot import load_snapshots  # noqa: E402
@@ -37,13 +37,14 @@ REPORT = ROOT / "workflow" / "drills.md"
 # ---------------------------------------------------------------- 外部服務：正常與故障
 
 
-def api_ok():
-    return {"holdings": {}, "cash": 1_000_000_000.0, "nav": 1_000_000_000.0, "url": "drill://holdings",
-            "raw": {}, "fetched_at": clock.now_ts()}
+def pack_ok(trade_date, as_of):
+    return {"holdings": {}, "cash": 1_000_000_000.0, "nav": 1_000_000_000.0, "as_of": as_of, "path": "drill://datapack",
+            "raw": {"doc_type": "DataPack", "trade_date": trade_date, "as_of_date": as_of}, "generated_at": clock.now_ts(),
+            "alerts": []}
 
 
-def api_down():
-    raise HoldingsAPIError("持股 API 無回應（演練）")
+def pack_missing(trade_date, as_of):
+    raise DataPackError(f"沒有 {trade_date} 的資料包（演練）")
 
 
 class LLM:
@@ -78,19 +79,19 @@ class Unavailable:
 # ---------------------------------------------------------------- 情境
 
 SCENARIOS = [
-    {"id": "baseline", "name": "正常（基準）", "how": "持股 API、MoneyDJ、LLM、重訊都正常",
+    {"id": "baseline", "name": "正常（基準）", "how": "資料包、MoneyDJ、LLM、重訊都正常",
      "expect": "合法 D-Plan，沒有告警", "alerts": []},
-    {"id": "holdings", "name": "持股 API 故障", "how": "持股 API 拋出錯誤",
-     "expect": "合法 D-Plan；改用保守持股並告警", "alerts": ["持股 API 失敗"]},
+    {"id": "holdings", "name": "沒有資料包", "how": "收件匣沒有當日資料包",
+     "expect": "合法 D-Plan；改用保守持股並告警", "alerts": ["沒有可用的資料包"]},
     {"id": "moneydj", "name": "Active Share 資料源故障", "how": "MoneyDJ 連線失敗",
      "expect": "合法 D-Plan；跳過 Active Share 換股並告警", "alerts": ["Active Share benchmark 抓取失敗"]},
     {"id": "llm", "name": "LLM 逾時", "how": "LLM 呼叫逾時",
      "expect": "合法 D-Plan；當天不做事件調整並告警", "alerts": ["LLM 事件否決失敗"]},
     {"id": "news", "name": "重訊資料讀取失敗", "how": "data/news 讀取拋錯",
      "expect": "合法 D-Plan；事件否決只用月營收並告警", "alerts": ["重訊讀取失敗"]},
-    {"id": "offline", "name": "斷網（以上全部同時故障）", "how": "持股 API、MoneyDJ、LLM、重訊同時失敗",
+    {"id": "offline", "name": "斷網（以上全部同時故障）", "how": "資料包、MoneyDJ、LLM、重訊同時失敗",
      "expect": "合法 D-Plan；三到四項告警（沒有重訊時若也沒有營收事件，LLM 不會被呼叫）",
-     "alerts": ["持股 API 失敗", "Active Share benchmark 抓取失敗", "重訊讀取失敗"],
+     "alerts": ["沒有可用的資料包", "Active Share benchmark 抓取失敗", "重訊讀取失敗"],
      "optional": ["LLM 事件否決失敗"]},
 ]
 
@@ -100,7 +101,7 @@ def run_scenario(sc: dict, target: str, snaps, work: Path) -> dict:
 
     out, runs = work / sc["id"] / "out", work / sc["id"] / "runs"
     down = {"holdings", "moneydj", "llm", "news"} if sc["id"] == "offline" else {sc["id"]}
-    kw = dict(ledger=LiveLedger(runs, fetch=api_down if "holdings" in down else api_ok),
+    kw = dict(ledger=LiveLedger(runs, fetch=pack_missing if "holdings" in down else pack_ok),
               llm_client=LLM(TimeoutError("Request timed out（演練）") if "llm" in down else None))
     if "moneydj" in down:
         kw["benchmarks"] = Unavailable(ConnectionError("MoneyDJ 無回應（演練）"))
@@ -179,7 +180,7 @@ def write_report(results: list[dict], target: str, as_of: str, path=REPORT):
         else:
             note = r["detail"]
         lines.append(f"| {r['name']} | {r['how']} | {r['expect']} | {'✅' if r['ok'] else '❌'} | {note} |")
-    lines += ["", "沒有涵蓋：主辦方提交 API（尚無規格，人工上傳見 `workflow/submit_sop.md`）、執行機停機（由每日 12:00 心跳發現）。", ""]
+    lines += ["", "沒有涵蓋：提交（主辦方不提供提交 API，人工上傳見 `workflow/submit_sop.md`）、執行機停機（由每日 12:00 心跳發現）。", ""]
     Path(path).write_text("\n".join(lines), encoding="utf-8")
     return passed
 

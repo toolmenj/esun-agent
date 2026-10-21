@@ -146,7 +146,7 @@ class Holding:
 class Portfolio:
     """持股與現金。
 
-    ⚠️ holdings 一律來自 GET /api/portfolio/holdings/，不可自行推算。
+    ⚠️ holdings 一律來自主辦方資料包（core/ledger/datapack.py），不可自行推算。
        委託未必全部成交，實際持股只有結算後才確定；賣超 → 整份 D-Plan 拒收（C13）。
     """
     date: str

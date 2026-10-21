@@ -1,7 +1,7 @@
 # 執行機部署
 
 執行機每天自動：抓資料 → 產出明天的 D-Plan → 把關 → 指定要上傳的那一個檔案 → push 紀錄 → Telegram 傳檔。
-人只需要在交易日早上把 Telegram 收到的檔案上傳到競技場（`workflow/submit_sop.md`）。
+人只需要在交易日早上把 Telegram 收到的檔案上傳到競技場；資料包自動下載失敗時，再手動轉傳給 Telegram bot（`workflow/submit_sop.md`）。
 
 | 時間（台北） | 工作 | 做什麼 |
 |---|---|---|
@@ -11,7 +11,8 @@
 | 08:40 | escalate | 今天還沒有上傳紀錄 → 緊急告警（截止 08:55） |
 | 12:00 | heartbeat | 報平安；**哪天沒收到，就是執行機停了** |
 | 19:30 | collect-evening | 抓當天收盤行情、三大法人、除權息、月營收、重訊、處置股 |
-| 19:45 | produce-evening | 明天是交易日 → 產出明天的 D-Plan，Telegram 傳檔 |
+| 19:45 | produce-evening | 明天是交易日 → 自動下載資料包（失敗推播提醒、改收轉傳的檔案）→ 產出明天的 D-Plan，Telegram 傳檔。沒有結算後的資料包就先不產出 |
+| 20:30、21:30、22:30 | produce-retry-1～3 | 資料包轉傳後重跑（已產出就略過） |
 
 排程在 `deploy/schedule.yaml`，由 `tools/scheduler.py` 依台北時間執行（不看機器時區），重啟後會補跑錯過的工作。
 
@@ -63,7 +64,9 @@ bash deploy/setup.sh
 .venv/bin/python -m pytest tests/ -q
 ```
 
-**5. Telegram**：向 @BotFather `/newbot` 取得 token，填入 `.env` 的 `TELEGRAM_BOT_TOKEN`；對 bot（或有 bot 的群組）傳一句話，然後：
+**5. 參賽者後台帳號**（自動下載資料包，只讀）：在 `.env` 填 `ESUN_EMAIL`、`ESUN_PASSWORD`（隊員自己的帳號；`.env` 權限 600，不進版控）。
+
+**6. Telegram**：向 @BotFather `/newbot` 取得 token，填入 `.env` 的 `TELEGRAM_BOT_TOKEN`；對 bot（或有 bot 的群組）傳一句話，然後：
 
 ```bash
 set -a; . ./.env; set +a
@@ -72,14 +75,14 @@ set -a; . ./.env; set +a
 .venv/bin/python -m core.ops.notify --test        # 手機應收到測試訊息
 ```
 
-**6. 回補歷史**（約 1 小時，中斷後重跑會續抓；`nohup` 讓登出 SSH 也不中斷）
+**7. 回補歷史**（約 1 小時，中斷後重跑會續抓；`nohup` 讓登出 SSH 也不中斷）
 
 ```bash
 nohup sh -c '.venv/bin/python -m core.data.collect --start 2026-01-02 && .venv/bin/python -m core.data.collect --only news --start 2026-04-01' > data/backfill.log 2>&1 &
 tail -f data/backfill.log
 ```
 
-**7. 啟動**
+**8. 啟動**
 
 ```bash
 bash deploy/start.sh       # 背景執行，登出也繼續；手機會收到「執行機排程已啟動」

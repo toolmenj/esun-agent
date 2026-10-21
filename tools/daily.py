@@ -35,6 +35,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from core.data import calendar  # noqa: E402
 from core.dplan import submit  # noqa: E402
+from core.ledger import datapack  # noqa: E402
 from core.ops import clock, notify  # noqa: E402
 
 RUNS = ROOT / "logs" / "runs"
@@ -142,8 +143,41 @@ def llm_enabled() -> bool:
     return os.environ.get("RUNNER_LLM", "1").strip() not in ("0", "false", "no", "")
 
 
+def has_prev_ledger(runs: Path, t: str) -> bool:
+    """t 之前有沒有帳：沒有代表開賽首日（全現金是確定的），不需要資料包。"""
+    return any((p / "ledger.json").exists() for p in Path(runs).glob("????-??-??") if p.name < t)
+
+
+def receive_datapack(t: str, as_of: str, inbox: Path, log=print) -> str | None:
+    """先自動下載資料包，失敗推播提醒；再收下轉傳給 bot 的資料包（備案）。回傳 t 還沒有可用資料包的原因（可用時回傳 None）。"""
+    try:
+        log(f"已自動下載資料包 {datapack.download(inbox).name}")
+    except datapack.DataPackError as exc:
+        msg = f"⚠️ {exc}\n請到後台「文件繳交」頁下載資料包，轉傳給這個 bot"
+        notify.send(msg)
+        log(msg)
+    try:
+        for p in notify.fetch_documents(inbox):
+            try:
+                pack = json.loads(p.read_text(encoding="utf-8"))
+                msg = (f"📥 已收到 {p.name}：交易日 {pack.get('trade_date')}，結算日 {pack.get('as_of_date')}"
+                       + (f"，缺 {', '.join(pack['missing'])}" if pack.get("missing") else ""))
+            except (ValueError, AttributeError):
+                msg = f"📥 已收到 {p.name}，但不是資料包"
+            notify.send(msg)
+            log(msg)
+    except RuntimeError as exc:
+        log(f"從 Telegram 收資料包失敗：{exc}")
+    try:
+        datapack.load(t, as_of, inbox=inbox)
+    except datapack.DataPackError as exc:
+        return str(exc)
+    return None
+
+
 def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_override=None, use_llm=None,
-            runs=None, market=MARKET, cal_root=None, run=None, collect=None, clock_now=clock.now, log=print) -> int:
+            runs=None, market=MARKET, cal_root=None, run=None, collect=None, clock_now=clock.now, log=print,
+            inbox=datapack.INBOX) -> int:
     """rehearsal=None 依目標日自動判斷（見 is_rehearsal）；use_llm=None 讀 RUNNER_LLM（預設開啟）。"""
     use_llm = llm_enabled() if use_llm is None else use_llm
     target = date.fromisoformat(date_override) if date_override else target_date(now, cal_root)
@@ -174,6 +208,11 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
                 raise Stop(f"{t} 的 D-Plan 未產出：{as_of} 的收盤資料 {MARKET_READY:%H:%M} 後才抓得到，"
                            f"排程 19:30 抓取、19:45 產出", code=0)
             raise Stop(f"{t} 的 D-Plan 未產出：{as_of} 收盤行情抓不到（資料源異常），下次排程會重試")
+
+    pack_alert = receive_datapack(t, as_of.isoformat(), inbox, log)
+    if pack_alert and not rehearsal and target > now.date() and has_prev_ledger(runs, t):
+        raise Stop(f"{t} 的 D-Plan 暫不產出，等結算後的資料包：{pack_alert}\n"
+                   f"轉傳後 20:30、21:30、22:30 自動重跑；當日 07:20 仍沒有就改用保守持股產出", code=2)
 
     version = f"{now:%H%M}"
     out_dir = runs / t / "versions" / version

@@ -42,7 +42,7 @@ order_formula:
   target_shares: "floor(target_weight * prev_nav / prev_close / 1000) * 1000"
   order_shares: "target_shares - current_shares"
   price_basis: prev_close                   # 前日交易所收盤價
-  holdings_basis: server_api                # GET /api/portfolio/holdings/ — 不可自行推算，超賣=拒收(C13)
+  holdings_basis: datapack                  # 主辦方資料包 holdings[].shares — 不可自行推算，超賣=拒收(C13)
 
 warnings:
   # 五(十四) 任一情形記警告一次（當日多項僅記一次），當日交易視為無效

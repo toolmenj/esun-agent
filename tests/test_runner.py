@@ -152,6 +152,8 @@ def env(tmp_path, monkeypatch, cal):
     monkeypatch.setattr(submit, "team_id", lambda: "TEAM_042")
     sent = []
     monkeypatch.setattr(notify, "send", lambda text, file=None: sent.append((text, file)) or True)
+    monkeypatch.setattr(notify, "fetch_documents", lambda dest: [])
+    monkeypatch.setattr(daily.datapack, "download", lambda inbox: Path(inbox) / "auto_none.json")
     market = tmp_path / "market"
     (market / "daily").mkdir(parents=True)
     calls, llm = [], []
@@ -169,8 +171,9 @@ def env(tmp_path, monkeypatch, cal):
                 "active_share": {"min": 0.6}, "code_version": "git:abc1234"}
 
     kw = dict(rehearsal=True, use_git=False, runs=tmp_path / "runs", market=market, cal_root=cal, run=fake_run,
-              clock_now=lambda: at(10, 27, 8, 0), log=lambda *a: None)
-    return {"kw": kw, "calls": calls, "llm": llm, "sent": sent, "market": market, "runs": tmp_path / "runs"}
+              clock_now=lambda: at(10, 27, 8, 0), log=lambda *a: None, inbox=tmp_path / "datapack")
+    return {"kw": kw, "calls": calls, "llm": llm, "sent": sent, "market": market, "runs": tmp_path / "runs",
+            "inbox": tmp_path / "datapack"}
 
 
 def test_produce_promotes_one_version(env):
@@ -221,6 +224,68 @@ def test_produce_refuses_outside_contest_unless_rehearsal(env):
     assert exc.value.code == 0 and env["calls"] == []
 
 
+def contest_day2(env):
+    """正式模式、10/27 已有帳：目標 10/28，依據 10/27 收盤。"""
+    (env["market"] / "daily" / "20261027.json").write_text(DAY_1023, encoding="utf-8")
+    (env["runs"] / "2026-10-27").mkdir(parents=True)
+    (env["runs"] / "2026-10-27" / "ledger.json").write_text("{}", encoding="utf-8")
+    return {**env["kw"], "rehearsal": False}
+
+
+def test_produce_waits_for_datapack_in_evening(env):
+    with pytest.raises(daily.Stop, match="等結算後的資料包") as exc:
+        daily.produce(at(10, 27, 19, 45), **contest_day2(env))
+    assert exc.value.code == 2 and env["calls"] == []
+
+
+def test_produce_runs_when_datapack_arrived(env, monkeypatch):
+    env["inbox"].mkdir()
+    pack = {"doc_type": "DataPack", "team_id": daily.datapack.TEAM_ID, "trade_date": "2026-10-28",
+            "as_of_date": "2026-10-27", "generated_at": "2026-10-27T19:00:00+08:00", "missing": [],
+            "account": {"cash": 1e8, "nav_tradable": 1e9}, "holdings": []}
+    (env["inbox"] / "1_DataPack_86_2026-10-28.json").write_text(json.dumps(pack), encoding="utf-8")
+    monkeypatch.setattr(submit, "preflight", lambda *a, **k: ([], []))
+    daily.produce(at(10, 27, 19, 45), **contest_day2(env))
+    assert env["calls"] == ["2026-10-28"]
+
+
+def test_produce_falls_back_in_the_morning_without_datapack(env, monkeypatch):
+    monkeypatch.setattr(submit, "preflight", lambda *a, **k: ([], []))
+    daily.produce(at(10, 28, 7, 20), **contest_day2(env))                  # 07:20 仍沒有：照常產出（帳本走保守持股）
+    assert env["calls"] == ["2026-10-28"]
+
+
+def test_receive_datapack_notifies_when_download_fails(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda text, file=None: sent.append(text) or True)
+    monkeypatch.setattr(notify, "fetch_documents", lambda dest: [])
+
+    def down(inbox):
+        raise daily.datapack.DataPackError("自動下載資料包失敗：ConnectionError: x")
+
+    monkeypatch.setattr(daily.datapack, "download", down)
+    assert "沒有 2026-10-28 的資料包" in daily.receive_datapack("2026-10-28", "2026-10-27", tmp_path, log=lambda *a: None)
+    assert len(sent) == 1 and "自動下載資料包失敗" in sent[0] and "轉傳給這個 bot" in sent[0]
+
+
+def test_receive_datapack_acknowledges_forwarded_file(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda text, file=None: sent.append(text) or True)
+    monkeypatch.setattr(daily.datapack, "download", lambda inbox: Path(inbox) / "auto_none.json")
+
+    def fetch(dest):
+        dest.mkdir(parents=True, exist_ok=True)
+        p = dest / "5_DataPack_86_2026-10-22.json"
+        p.write_text((ROOT / "docs" / "official" / "DataPack_TEAM_11105_2026-10-22_test.json").read_text(encoding="utf-8"),
+                     encoding="utf-8")
+        return [p]
+
+    monkeypatch.setattr(notify, "fetch_documents", fetch)
+    reason = daily.receive_datapack("2026-10-22", "2026-10-21", tmp_path / "inbox", log=lambda *a: None)
+    assert "還沒有結算資料" in reason
+    assert sent and "交易日 2026-10-22" in sent[0] and "缺 prev_settlement" in sent[0]
+
+
 def test_auto_mode_switches_on_contest_start():
     assert daily.is_rehearsal("2026-10-23", "auto") and not daily.is_rehearsal("2026-10-27", "auto")
     assert daily.is_rehearsal("2026-10-27", "rehearsal") and not daily.is_rehearsal("2026-10-20", "live")
@@ -258,6 +323,34 @@ def test_notify_hides_token_in_errors(monkeypatch, capsys):
     assert notify.send("hi") is False
     err = capsys.readouterr().err
     assert "SECRET" not in err and "<token>" in err
+
+
+def test_fetch_documents_only_from_own_chat(tmp_path, monkeypatch):
+    import requests
+    monkeypatch.setattr(notify, "_config", lambda: ("123:SECRET", "42"))
+    updates = [{"update_id": 7, "message": {"chat": {"id": 42}, "document": {"file_id": "a", "file_name": "DataPack_86_2026-10-28.json"}}},
+               {"update_id": 8, "message": {"chat": {"id": 99}, "document": {"file_id": "b", "file_name": "evil.json"}}},
+               {"update_id": 9, "message": {"chat": {"id": 42}, "text": "hi"}}]
+    calls = []
+
+    def call(method, token, data, files=None):
+        calls.append((method, data))
+        return {"result": updates} if method == "getUpdates" else {"result": {"file_path": "documents/f.json"}}
+
+    class Resp:
+        content = b'{"doc_type": "DataPack"}'
+
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(notify, "_call", call)
+    monkeypatch.setattr(requests, "get", lambda url, timeout: Resp())
+    saved = notify.fetch_documents(tmp_path)
+    assert [p.name for p in saved] == ["7_DataPack_86_2026-10-28.json"]       # 別人傳的檔案不收
+    assert (tmp_path / ".telegram_offset").read_text() == "10"               # 下次從 10 開始，不重複下載
+    updates.clear()
+    assert notify.fetch_documents(tmp_path) == []
+    assert calls[-1] == ("getUpdates", {"offset": 10, "timeout": 0})
 
 
 # ---------------------------------------------------------------- 執行機排程
