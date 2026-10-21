@@ -143,3 +143,15 @@ def test_high_priced_stock_not_used_as_satellite():
     px[order[0]] = 15_900.0                                     # 核心 8.6% 買得到 5 張，照常
     tp = plan_trades(signals(order), {}, px, NAV, True, params=P, benchmarks={})
     assert order[0] in tp.target.weights
+def test_plan_trades_frozen_places_no_orders():
+    """沒有資料包（#45）：即使有否決事件、權重超限，也不下委託；主題占比與 Active Share 只回報。"""
+    order = TECH[:40]
+    w = dict(target_weights(signals(order), {}, P).weights)
+    over = next(t for t in order if t != "2330" and t in w)    # 2330 上限 25%，換一檔
+    w[over] = 0.105
+    h = held(w)
+    adj = {order[1]: EventAdjustment(order[1], "veto", 0.0, "下市", news())}
+    tp = plan_trades(signals(order, adj), h, prices(order), NAV, rebalance_day=True, benchmarks={}, frozen=True)
+    assert tp.trade == {} and tp.reasons == {t: "frozen" for t in h} and tp.target is None
+    assert tp.theme["swaps"] == [] and tp.active_share["swaps"] == []
+    assert any("超過上限" in m for m in tp.precheck)                # 預檢照樣回報，交給告警

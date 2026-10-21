@@ -188,9 +188,17 @@ class TradePlan:
 
 
 def plan_trades(signals: SignalSet, holdings: dict[str, int], prev_close: dict[str, float], nav: float,
-                rebalance_day: bool, failsafe: bool = False, params: Params | None = None, benchmarks=None) -> TradePlan:
+                rebalance_day: bool, failsafe: bool = False, params: Params | None = None, benchmarks=None,
+                frozen: bool = False) -> TradePlan:
+    """frozen：持股不可信（沒有資料包，#45）→ 不下任何委託，主題占比與 Active Share 只回報、不換股。"""
     from core.portfolio.rebalance import apply_rebalance
     params = params or load_params()
+    if frozen:
+        _, theme_report = theme_guard({}, holdings, prev_close, nav, signals)
+        _, as_report = active_share_guard({}, holdings, prev_close, nav, signals, benchmarks)
+        theme_report["swaps"], as_report["swaps"], as_report["swapped_out"] = [], [], []
+        return TradePlan({}, {t: "frozen" for t in holdings}, None, theme_report, as_report,
+                         precheck({}, holdings, prev_close, nav, params))
     target = target_weights(signals, holdings, params, failsafe) if (rebalance_day or not holdings) else None
     if target is not None:
         target = fill_lots(target, signals, prev_close, nav, params, failsafe)

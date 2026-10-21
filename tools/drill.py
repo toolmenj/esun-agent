@@ -82,7 +82,7 @@ SCENARIOS = [
     {"id": "baseline", "name": "正常（基準）", "how": "資料包、MoneyDJ、LLM、重訊都正常",
      "expect": "合法 D-Plan，沒有告警", "alerts": []},
     {"id": "holdings", "name": "沒有資料包", "how": "收件匣沒有當日資料包",
-     "expect": "合法 D-Plan；改用保守持股並告警", "alerts": ["沒有可用的資料包"]},
+     "expect": "合法 D-Plan；當天零交易並告警", "alerts": ["沒有可用的資料包"]},
     {"id": "moneydj", "name": "Active Share 資料源故障", "how": "MoneyDJ 連線失敗",
      "expect": "合法 D-Plan；跳過 Active Share 換股並告警", "alerts": ["Active Share benchmark 抓取失敗"]},
     {"id": "llm", "name": "LLM 逾時", "how": "LLM 呼叫逾時",
