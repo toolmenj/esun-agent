@@ -19,7 +19,7 @@ from core.portfolio import theme
 
 ROOT = Path(__file__).resolve().parents[2]
 INVEST = 0.97              # 總投入上限：委託以前收估算、實際以當日均價成交，留 3% 現金避免負現金
-MAX_DECISIONS = 30         # D-Plan schema 上限
+MAX_DECISIONS = 60         # D-Plan schema v4.3 的 decisions／orders 上限（v4.0 為 30；no_trade_decisions 仍為 30）
 
 
 @dataclass(frozen=True)
@@ -96,6 +96,37 @@ def target_weights(signals: SignalSet, holdings: dict[str, int], params: Params,
     return TargetWeights(date=signals.date, weights=weights, rationale=why)
 
 
+def lot_ok(ticker: str, weight: float, prev_close: dict[str, float], nav: float) -> bool:
+    """官方公式 floor(weight × NAV ÷ 前收 ÷ 1000) × 1000 至少 1 張。衛星 0.88% 買不到一張的高價股（例 5274、2059）
+    不能當衛星，否則委託為 0 股、持股檔數短少。"""
+    px = prev_close.get(ticker)
+    return bool(px) and int(weight * nav / px // 1000) >= 1
+
+
+def ranked_buyable(signals: SignalSet, prev_close: dict[str, float], nav: float, params: Params, failsafe: bool = False) -> list[str]:
+    """排名清單，去掉以衛星權重買不到一張的標的（補衛星、換股的候選一律用這份）。"""
+    w = params.sat_w * params.scale(failsafe)
+    return [t for t in ranked(signals) if lot_ok(t, w, prev_close, nav)]
+
+
+def fill_lots(target: TargetWeights, signals: SignalSet, prev_close: dict[str, float], nav: float, params: Params,
+              failsafe: bool = False) -> TargetWeights:
+    """目標組合裡買不到一張的標的（衛星或降權後的權重太小）換成排名其後、買得到的候選。"""
+    weights, why = dict(target.weights), dict(target.rationale)
+    dropped = [t for t, w in weights.items() if not lot_ok(t, w, prev_close, nav)]
+    if not dropped:
+        return target
+    for t in dropped:
+        weights.pop(t), why.pop(t)
+    sat = params.sat_w * params.scale(failsafe)
+    for c in ranked_buyable(signals, prev_close, nav, params, failsafe):
+        if len(weights) >= params.core_n + params.sat_n:
+            break
+        if c not in weights and c not in dropped and not (c in signals.event_adjust and signals.event_adjust[c].action == "veto"):
+            weights[c], why[c] = min(sat, params.cap(c)), "satellite；遞補買不到一張的標的"
+    return TargetWeights(date=target.date, weights=weights, rationale=why)
+
+
 def after_weights(trade: dict[str, float], holdings: dict[str, int], prev_close: dict[str, float], nav: float) -> dict[str, float]:
     """委託後（假設全數成交）的權重：有交易的用目標權重，不動的用目前權重。"""
     after = {t: n * prev_close[t] / nav for t, n in holdings.items() if t not in trade}
@@ -107,7 +138,7 @@ def theme_guard(trade, holdings, prev_close, nav, signals):
     """主題產業占比（撰寫指南 #5）：委託後科技類占比低於下限就把排名最後的非科技股換成科技股。"""
     after = after_weights(trade, holdings, prev_close, nav)
     before = theme.tech_share(after)
-    fixed, swaps, share = theme.enforce_min_tech(after, ranked(signals))
+    fixed, swaps, share = theme.enforce_min_tech(after, ranked_buyable(signals, prev_close, nav, load_params()))
     for out, inn in swaps:
         trade[out] = 0.0
         trade[inn] = fixed[inn]
@@ -120,7 +151,7 @@ def active_share_guard(trade, holdings, prev_close, nav, signals, benchmarks=Non
     after = after_weights(trade, holdings, prev_close, nav)
     try:
         bench = AS.fetch_benchmarks() if benchmarks is None else benchmarks
-        fixed, swaps, result = AS.enforce(after, ranked(signals), bench)
+        fixed, swaps, result = AS.enforce(after, ranked_buyable(signals, prev_close, nav, load_params()), bench)
         report = {**result, "swaps": swaps, "swapped_out": [o for o, _ in swaps],
                   "benchmark_dates": sorted({b["as_of"] for b in bench.values() if b.get("as_of")})}
         for out, inn in swaps:
@@ -161,6 +192,8 @@ def plan_trades(signals: SignalSet, holdings: dict[str, int], prev_close: dict[s
     from core.portfolio.rebalance import apply_rebalance
     params = params or load_params()
     target = target_weights(signals, holdings, params, failsafe) if (rebalance_day or not holdings) else None
+    if target is not None:
+        target = fill_lots(target, signals, prev_close, nav, params, failsafe)
     trade, reasons = apply_rebalance(signals, holdings, prev_close, nav, target, params, failsafe)
     trade, theme_report = theme_guard(trade, holdings, prev_close, nav, signals)
     trade, as_report = active_share_guard(trade, holdings, prev_close, nav, signals, benchmarks)
