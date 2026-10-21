@@ -189,3 +189,61 @@ def test_datapack_load_picks_latest_for_trade_date(tmp_path):
     assert r["path"].endswith("2_DataPack_86_2026-10-28.json") and r["holdings"]["2330"] == 73000
     with pytest.raises(DataPackError, match="沒有 2026-10-29 的資料包"):
         datapack.load("2026-10-29", "2026-10-28", inbox=tmp_path, team_id="TEAM_042")
+
+
+class Resp:
+    def __init__(self, body=None, status=200, headers=None):
+        self.body, self.status_code, self.headers = body, status, headers or {}
+        self.content = json.dumps(body).encode()
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import requests
+            raise requests.HTTPError(f"HTTP {self.status_code}")
+
+    def json(self):
+        return self.body
+
+
+class FakeBackend:
+    """照網頁的登入流程回應：後台登入入口 → 主平台 token → SSO 授權 → 回呼 → 資料包。"""
+
+    def __init__(self, token_status=200):
+        self.token_status, self.calls = token_status, []
+
+    def get(self, url, **kw):
+        self.calls.append(("GET", url))
+        if url.endswith("/api/auth/login?next=/overview"):
+            return Resp(headers={"location": "https://esun-ai-challenge.tw/api/sso/authorize/?event=fundaiagent&redirect_uri=cb&state=st"})
+        if url.endswith("/api/data-pack/"):
+            return Resp(spec_pack(), headers={"content-disposition": 'attachment; filename="DataPack_86_2026-10-28.json"'})
+        return Resp()
+
+    def post(self, url, json=None, headers=None, **kw):
+        self.calls.append(("POST", url, json))
+        if url.endswith("/api/token/"):
+            return Resp({"access": "jwt"}, self.token_status)
+        return Resp({"redirect_url": "https://fundaiagent.esun-ai-challenge.tw/api/auth/callback?code=c&state=st"})
+
+
+def test_datapack_download_follows_sso_and_saves_original(tmp_path, monkeypatch):
+    monkeypatch.setenv("ESUN_EMAIL", "a@b.c")
+    monkeypatch.setenv("ESUN_PASSWORD", "pw")
+    fake = FakeBackend()
+    p = datapack.download(tmp_path, session=fake)
+    assert p.name.endswith("_DataPack_86_2026-10-28.json") and json.loads(p.read_text())["trade_date"] == "2026-10-28"
+    sso = next(c for c in fake.calls if c[1].endswith("/api/sso/authorize/"))
+    assert sso[2] == {"event": "fundaiagent", "redirect_uri": "cb", "state": "st"}
+    assert not any("submissions" in c[1] for c in fake.calls)                 # 只讀：不碰檢核、繳交
+
+
+def test_datapack_download_errors_hide_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv("ESUN_EMAIL", "a@b.c")
+    monkeypatch.setenv("ESUN_PASSWORD", "s3cret")
+    with pytest.raises(DataPackError) as exc:
+        datapack.download(tmp_path, session=FakeBackend(token_status=401))
+    assert "s3cret" not in str(exc.value) and list(tmp_path.iterdir()) == []
+    monkeypatch.delenv("ESUN_PASSWORD")
+    monkeypatch.setattr(datapack, "load_secrets", lambda: None)
+    with pytest.raises(DataPackError, match="未設定"):
+        datapack.download(tmp_path, session=FakeBackend())

@@ -149,7 +149,13 @@ def has_prev_ledger(runs: Path, t: str) -> bool:
 
 
 def receive_datapack(t: str, as_of: str, inbox: Path, log=print) -> str | None:
-    """收下轉傳給 bot 的資料包並回報；回傳 t 還沒有可用資料包的原因（可用時回傳 None）。"""
+    """先自動下載資料包，失敗推播提醒；再收下轉傳給 bot 的資料包（備案）。回傳 t 還沒有可用資料包的原因（可用時回傳 None）。"""
+    try:
+        log(f"已自動下載資料包 {datapack.download(inbox).name}")
+    except datapack.DataPackError as exc:
+        msg = f"⚠️ {exc}\n請到後台「文件繳交」頁下載資料包，轉傳給這個 bot"
+        notify.send(msg)
+        log(msg)
     try:
         for p in notify.fetch_documents(inbox):
             try:

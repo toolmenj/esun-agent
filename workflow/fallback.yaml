@@ -4,8 +4,10 @@ degradations:
     then: 略過 media observations，改用純行情證據鏈（sources 仍 ≥1）
   - when: LLM 呼叫失敗或逾時
     then: 退回規則版（evening 段本身不依賴 LLM）；no_trade 理由改用樣板字串
-  - when: 晚上產出時還沒有結算後的資料包（主辦方沒有持股 API，資料包由人下載後轉傳給 Telegram bot）
-    then: 不產出並推播提醒；轉傳後 20:30、21:30、22:30 自動重跑（tools/daily.py、deploy/schedule.yaml）
+  - when: 自動下載資料包失敗（登入或後台 API 異常；core/ledger/datapack.download）
+    then: 推播提醒，由人在後台下載後轉傳給 Telegram bot（core/ops/notify.fetch_documents 收件）
+  - when: 晚上產出時還沒有結算後的資料包
+    then: 不產出並推播提醒；20:30、21:30、22:30 自動重跑（重跑時會再自動下載一次）
   - when: 當日 07:20 仍沒有可用的資料包
     then: 保守持股照常產出並告警（core/ledger/settlement.LiveLedger：假設前一日賣單全成交、買單全沒成交 → 不會超賣）
     # ⚠️ 待隊長決定是否改為「零交易 D-Plan」：保守持股會高估現金，照常買進可能使現金為負而被記警告

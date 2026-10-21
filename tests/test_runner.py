@@ -153,6 +153,7 @@ def env(tmp_path, monkeypatch, cal):
     sent = []
     monkeypatch.setattr(notify, "send", lambda text, file=None: sent.append((text, file)) or True)
     monkeypatch.setattr(notify, "fetch_documents", lambda dest: [])
+    monkeypatch.setattr(daily.datapack, "download", lambda inbox: Path(inbox) / "auto_none.json")
     market = tmp_path / "market"
     (market / "daily").mkdir(parents=True)
     calls, llm = [], []
@@ -254,9 +255,23 @@ def test_produce_falls_back_in_the_morning_without_datapack(env, monkeypatch):
     assert env["calls"] == ["2026-10-28"]
 
 
+def test_receive_datapack_notifies_when_download_fails(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda text, file=None: sent.append(text) or True)
+    monkeypatch.setattr(notify, "fetch_documents", lambda dest: [])
+
+    def down(inbox):
+        raise daily.datapack.DataPackError("自動下載資料包失敗：ConnectionError: x")
+
+    monkeypatch.setattr(daily.datapack, "download", down)
+    assert "沒有 2026-10-28 的資料包" in daily.receive_datapack("2026-10-28", "2026-10-27", tmp_path, log=lambda *a: None)
+    assert len(sent) == 1 and "自動下載資料包失敗" in sent[0] and "轉傳給這個 bot" in sent[0]
+
+
 def test_receive_datapack_acknowledges_forwarded_file(tmp_path, monkeypatch):
     sent = []
     monkeypatch.setattr(notify, "send", lambda text, file=None: sent.append(text) or True)
+    monkeypatch.setattr(daily.datapack, "download", lambda inbox: Path(inbox) / "auto_none.json")
 
     def fetch(dest):
         dest.mkdir(parents=True, exist_ok=True)

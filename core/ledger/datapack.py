@@ -1,7 +1,8 @@
 """主辦方資料包（DataPack，規格見 docs/official/DataPack_spec.md）：結算後持股、現金與前一交易日的委託結果。
 
-主辦方沒有提供持股 API。資料包只能由人在參賽者後台「文件繳交」頁下載，轉傳給 Telegram bot；
-執行機產出前以 core.ops.notify.fetch_documents() 收進 data/datapack/（原檔保存，人只搬檔、不改內容）。
+主辦方沒有提供持股 API，資料包在參賽者後台「文件繳交」頁下載。執行機產出前先以隊員帳號自動下載（download()，
+走與網頁相同的登入流程：主平台 JWT → SSO → 後台 session → GET /api/data-pack/）；失敗時推播提醒，
+由人下載後轉傳給 Telegram bot，以 core.ops.notify.fetch_documents() 收進 data/datapack/。兩條路都原檔保存、不改內容。
 
 - 持股只取 shares > 0：只有應收配股（shares = 0）的不算持股，也不用寫進 D-Plan（官方問答 10/14）
 - holdings 為 null 代表「還沒結算」，不是空手；missing 含 prev_settlement 時 account、holdings 都是 null
@@ -9,13 +10,22 @@
 """
 
 import json
+import os
+import re
+from datetime import datetime
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
+import requests
 import yaml
+
+from core.ledger.api import load_secrets
 
 ROOT = Path(__file__).resolve().parents[2]
 INBOX = ROOT / "data" / "datapack"
 TEAM_ID = yaml.safe_load((ROOT / "config" / "settings.yaml").read_text(encoding="utf-8"))["team_id"]
+BACKEND = "https://fundaiagent.esun-ai-challenge.tw"        # 參賽者後台
+PLATFORM = "https://esun-ai-challenge.tw"                   # 主平台（帳號、SSO）
 
 
 class DataPackError(RuntimeError):
@@ -74,3 +84,37 @@ def load(trade_date: str, as_of: str, inbox: Path = INBOX, team_id: str = TEAM_I
     generated_at, path, pack = max(packs, key=lambda x: x[0])
     return {**parse(pack, trade_date, as_of, team_id), "path": str(path), "raw": pack,
             "generated_at": generated_at, "alerts": feedback(pack)}
+
+
+def download(inbox: Path = INBOX, session=None) -> Path:
+    """以隊員帳號（ESUN_EMAIL／ESUN_PASSWORD，.env，不進版控）登入後台並下載當下的資料包，原樣存進 inbox。
+    只讀：不呼叫檢核或繳交。任何失敗丟 DataPackError（訊息不含帳密與 token）。"""
+    load_secrets()
+    email, password = os.environ.get("ESUN_EMAIL"), os.environ.get("ESUN_PASSWORD")
+    if not email or not password:
+        raise DataPackError("未設定 ESUN_EMAIL／ESUN_PASSWORD，無法自動下載資料包")
+    s = session or requests.Session()
+    try:
+        r = s.get(BACKEND + "/api/auth/login?next=/overview", allow_redirects=False, timeout=20)
+        q = {k: v[0] for k, v in parse_qs(urlparse(r.headers["location"]).query).items()}
+        t = s.post(PLATFORM + "/api/token/", json={"email": email, "password": password}, timeout=20)
+        t.raise_for_status()
+        a = s.post(PLATFORM + "/api/sso/authorize/", timeout=20,
+                   json={"event": q["event"], "redirect_uri": q["redirect_uri"], "state": q["state"]},
+                   headers={"Authorization": "Bearer " + t.json()["access"]})
+        a.raise_for_status()
+        s.get(a.json()["redirect_url"], allow_redirects=False, timeout=20)
+        d = s.get(BACKEND + "/api/data-pack/", timeout=20)
+        d.raise_for_status()
+        pack = d.json()
+    except (requests.RequestException, KeyError, ValueError) as exc:
+        raise DataPackError(f"自動下載資料包失敗：{type(exc).__name__}: {exc}") from None
+    if not isinstance(pack, dict) or pack.get("doc_type") != "DataPack":
+        raise DataPackError("自動下載的檔案不是資料包")
+    m = re.search(r'filename="?([^";]+)"?', d.headers.get("content-disposition", ""))
+    name = Path(m.group(1)).name if m else f"DataPack_{pack.get('trade_date')}.json"
+    inbox = Path(inbox)
+    inbox.mkdir(parents=True, exist_ok=True)
+    path = inbox / f"auto{datetime.now():%Y%m%d%H%M%S}_{name}"
+    path.write_bytes(d.content)
+    return path
