@@ -1,9 +1,10 @@
 """每日執行前的「結算後持股與現金」來源。tools/run_day.py 只透過這裡取得持股，不自行記帳。
 
-LiveLedger（正式）：持股以主辦方 GET /api/portfolio/holdings/ 為準
-  - 現金：API 有給就用 API；沒給就依結算推算（前一筆帳 + 持股變動 × 前一交易日成交均價），並對帳
-  - API 失敗：沿用前一筆帳，假設之後的賣單全成交、買單全沒成交 → 保守持股（不會超賣），照常產出並告警
-  - 每天的帳寫在 logs/runs/<日期>/ledger.json（進版控，稽核證據），API 原始回應寫 holdings_api.json
+LiveLedger（正式）：持股與現金以主辦方資料包為準（core/ledger/datapack.py）
+  - 另依結算推算現金（前一筆帳 + 持股變動 × 前一交易日成交均價）與資料包對帳
+  - 資料包的前一日委託結果（作廢、排除）與違規紀錄轉成告警
+  - 沒有可用的資料包：沿用前一筆帳，假設之後的賣單全成交、買單全沒成交 → 保守持股（不會超賣），照常產出並告警
+  - 每天的帳寫在 logs/runs/<日期>/ledger.json（進版控，稽核證據），資料包原檔寫 datapack.json
 SimLedger（--simulate 歷史空跑）：扮演主辦方，以 T 日成交均價模擬成交並結算，帳本在 logs/dryrun_state.json
 """
 
@@ -15,7 +16,8 @@ import yaml
 
 from core.contracts import MarketSnapshot
 from core.ledger import book
-from core.ledger.api import HoldingsAPIError, fetch_holdings
+from core.ledger import datapack
+from core.ledger.datapack import DataPackError
 from core.ledger.reconcile import reconcile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,7 +51,7 @@ def days_since_rebalance(runs_dir: Path, trade_date: str) -> int | None:
 
 
 class LiveLedger:
-    def __init__(self, runs_dir: Path, fetch=fetch_holdings, initial_cash: float = INITIAL_CASH):
+    def __init__(self, runs_dir: Path, fetch=datapack.load, initial_cash: float = INITIAL_CASH):
         self.runs_dir, self.fetch, self.initial_cash = Path(runs_dir), fetch, initial_cash
 
     def _previous(self, trade_date):
@@ -71,9 +73,9 @@ class LiveLedger:
         rec = {"trade_date": trade_date, "as_of": snap.date, "prev_ledger": prev_dir.name if prev_dir else None}
 
         try:
-            api = self.fetch()
-        except HoldingsAPIError as exc:
-            alerts.append(f"持股 API 失敗，改用保守持股：{exc}")
+            api = self.fetch(trade_date, snap.date)
+        except DataPackError as exc:
+            alerts.append(f"沒有可用的資料包，改用保守持股：{exc}")
             if prev is None:                                  # 開賽首日之前沒有任何委託：全現金是確定的
                 holdings, cash, source = {}, self.initial_cash, "initial"
             else:
@@ -86,9 +88,9 @@ class LiveLedger:
             rec.update(source=source, error=str(exc), cash_source=source)
         else:
             holdings = api["holdings"]
-            (Path(out_dir) / "holdings_api.json").write_text(json.dumps(
-                {"url": api["url"], "fetched_at": api["fetched_at"], "response": api["raw"]},
-                ensure_ascii=False, indent=1), encoding="utf-8")
+            alerts += api["alerts"]
+            (Path(out_dir) / "datapack.json").write_text(json.dumps(api["raw"], ensure_ascii=False, indent=1),
+                                                         encoding="utf-8")
             derived = None
             if prev and prev.get("as_of") and prev["as_of"] < snap.date:
                 try:
@@ -99,16 +101,14 @@ class LiveLedger:
                     alerts.append(f"前一筆帳是 {prev_dir.name}，與資料日 {snap.date} 之間有缺漏，推算現金可能失準")
             elif prev is None:
                 derived = book.derive_cash(self.initial_cash, {}, holdings, vwap) if holdings else self.initial_cash
-            if api["cash"] is not None:
-                cash, cash_source = api["cash"], "api"
-            elif derived is not None:
-                cash, cash_source = derived, "derived"
-            else:
-                raise SystemExit("持股 API 沒有給現金，且無法依結算推算現金：" + "；".join(alerts))
+            cash, cash_source = api["cash"], "datapack"
             d_nav = book.nav(holdings, derived, close) if derived is not None else None
             recon = reconcile({"cash": derived, "nav": d_nav}, {"cash": api["cash"], "nav": api["nav"]})
             alerts += recon["alerts"]
-            rec.update(source="api", cash_source=cash_source, api={"url": api["url"], "fetched_at": api["fetched_at"]},
+            raw = api["raw"]
+            rec.update(source="datapack", cash_source=cash_source,
+                       datapack={"path": api["path"], "generated_at": api["generated_at"], "as_of": api["as_of"],
+                                 "prev_day_orders": raw.get("prev_day_orders"), "compliance": raw.get("compliance")},
                        fills=book.fills(base_h, holdings) if prev else {}, reconcile=recon)
 
         rec.update(holdings=holdings, cash=round(cash, 2), nav_prev_close=round(book.nav(holdings, cash, close), 2),
@@ -117,7 +117,7 @@ class LiveLedger:
 
 
 class SimLedger:
-    """歷史空跑用的模擬主辦方：不打 API，以 T 日成交均價成交、結算後寫回帳本檔。"""
+    """歷史空跑用的模擬主辦方：不讀資料包，以 T 日成交均價成交、結算後寫回帳本檔。"""
 
     def __init__(self, path: Path, initial_cash: float = INITIAL_CASH):
         self.path, self.initial_cash = Path(path), initial_cash

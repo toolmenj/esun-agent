@@ -1,7 +1,7 @@
 # 執行機部署
 
 執行機每天自動：抓資料 → 產出明天的 D-Plan → 把關 → 指定要上傳的那一個檔案 → push 紀錄 → Telegram 傳檔。
-人只需要在交易日早上把 Telegram 收到的檔案上傳到競技場（`workflow/submit_sop.md`）。
+人只需要做兩件事（`workflow/submit_sop.md`）：每晚結算後把後台的資料包轉傳給 Telegram bot、交易日早上把 Telegram 收到的檔案上傳到競技場。
 
 | 時間（台北） | 工作 | 做什麼 |
 |---|---|---|
@@ -11,7 +11,8 @@
 | 08:40 | escalate | 今天還沒有上傳紀錄 → 緊急告警（截止 08:55） |
 | 12:00 | heartbeat | 報平安；**哪天沒收到，就是執行機停了** |
 | 19:30 | collect-evening | 抓當天收盤行情、三大法人、除權息、月營收、重訊、處置股 |
-| 19:45 | produce-evening | 明天是交易日 → 產出明天的 D-Plan，Telegram 傳檔 |
+| 19:45 | produce-evening | 明天是交易日 → 收下轉傳的資料包 → 產出明天的 D-Plan，Telegram 傳檔。沒有結算後的資料包就先不產出、推播提醒 |
+| 20:30、21:30、22:30 | produce-retry-1～3 | 資料包轉傳後重跑（已產出就略過） |
 
 排程在 `deploy/schedule.yaml`，由 `tools/scheduler.py` 依台北時間執行（不看機器時區），重啟後會補跑錯過的工作。
 

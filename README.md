@@ -162,4 +162,4 @@ L6 維運   tools/daily.py  每日主流程、交易日曆、提交前把關、�
 
 - `rules/risk_limits.yaml`、`config/models.yaml` 與所有提示詞**都算程式碼的一部分**
   （撰寫指南⑦）。改動即為改版，必須換新的 `code_version`。
-- 持股基準一律以 `GET /api/portfolio/holdings/` 為準，不可自行推算。賣超即整份拒收。
+- 持股基準一律以主辦方資料包（後台「文件繳交」頁下載，轉傳給 Telegram bot）為準，不可自行推算。賣超即整份拒收。

@@ -4,11 +4,11 @@ degradations:
     then: 略過 media observations，改用純行情證據鏈（sources 仍 ≥1）
   - when: LLM 呼叫失敗或逾時
     then: 退回規則版（evening 段本身不依賴 LLM）；no_trade 理由改用樣板字串
-  - when: 持股 API 無回應
-    then: 停止產出委託，改出全 no_trade_decisions 的零交易 D-Plan（仍算成功繳交）
-    # ⚠️ 待 Part B 與隊長決定：目前 core/ledger/settlement.LiveLedger 的實作是「保守持股照常交易」
-    #   （假設賣單全成交、買單全沒成交 → 不會超賣，但會高估現金，照常買進可能使現金為負而被記警告）。
-    #   兩者擇一後，這一條與程式要一致
+  - when: 晚上產出時還沒有結算後的資料包（主辦方沒有持股 API，資料包由人下載後轉傳給 Telegram bot）
+    then: 不產出並推播提醒；轉傳後 20:30、21:30、22:30 自動重跑（tools/daily.py、deploy/schedule.yaml）
+  - when: 當日 07:20 仍沒有可用的資料包
+    then: 保守持股照常產出並告警（core/ledger/settlement.LiveLedger：假設前一日賣單全成交、買單全沒成交 → 不會超賣）
+    # ⚠️ 待隊長決定是否改為「零交易 D-Plan」：保守持股會高估現金，照常買進可能使現金為負而被記警告
   - when: 提交前把關未過（REJECT）
     then: 不指定待上傳檔案並告警；修程式後讓系統重跑（下一個排程 07:20 會自動補產）
   - when: 只有警告（WARN）

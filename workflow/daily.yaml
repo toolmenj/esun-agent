@@ -46,7 +46,7 @@ pre_run:
   - id: data_check
     description: 前一交易日的行情已落盤（或交易所臨時休市）；沒有就補抓一次，仍沒有就不產出並告警
   - id: fetch_holdings
-    description: GET /api/portfolio/holdings/ 取得伺服器結算持股（core/ledger/settlement.LiveLedger）
+    description: 讀主辦方資料包取得結算持股與現金（core/ledger/settlement.LiveLedger、core/ledger/datapack.py）
     note: 絕不可自行推算持股。賣出超過實際持有 → 整份拒收（C13）
 
 post_run:

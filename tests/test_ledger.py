@@ -1,80 +1,23 @@
-"""持股以主辦方結算為準（#19）：API 回應解析、現金推算、對帳、API 失敗時的保守持股。不需網路。"""
+"""持股以主辦方結算為準（#19、#40）：現金推算、對帳、資料包接續帳本、沒有資料包時的保守持股。不需網路。"""
 import json
+from pathlib import Path
 
 import pytest
 
 from core.contracts import MarketSnapshot, Quote
 from core.ledger import book
-from core.ledger.api import HoldingsAPIError, fetch_holdings, parse_holdings
+from core.ledger import datapack
+from core.ledger.datapack import DataPackError
 from core.ledger.reconcile import reconcile
 from core.ledger.settlement import LiveLedger, SimLedger, days_since_rebalance
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def snap(date, px):
     """px: {代號: (收盤, 成交均價)}"""
     q = {t: Quote(t, date, c, c, c, c, 1000, c * 1000, v) for t, (c, v) in px.items()}
     return MarketSnapshot(date=date, quotes=q, taiex={}, institutional={}, us_close={}, adr={}, futures_night={})
-
-
-# ---------------------------------------------------------------- API 回應解析
-
-@pytest.mark.parametrize("payload", [
-    [{"ticker": "2330", "shares": 17000}, {"ticker": "2317", "shares": "40,000"}],
-    {"holdings": [{"stock_id": "2330", "quantity": 17000}, {"stock_id": "2317", "quantity": 40000}], "cash": 5e6},
-    {"data": {"positions": [{"symbol": "2330.TW", "qty": 17000}, {"symbol": "2317", "qty": 40000}], "cash": 5e6}},
-    {"2330": 17000, "2317": 40000},
-])
-def test_parse_holdings_shapes(payload):
-    r = parse_holdings(payload)
-    assert r["holdings"] == {"2330": 17000, "2317": 40000}
-
-
-def test_parse_holdings_reads_cash_and_nav():
-    r = parse_holdings({"holdings": [], "cash": "1000000", "nav": 1e9})
-    assert r == {"holdings": {}, "cash": 1e6, "nav": 1e9}
-
-
-@pytest.mark.parametrize("payload", [{"foo": 1}, [{"ticker": "2330"}], [{"ticker": "2330", "shares": 1500}], "x"])
-def test_parse_holdings_rejects_unknown(payload):
-    with pytest.raises(HoldingsAPIError):
-        parse_holdings(payload)
-
-
-class FakeResp:
-    def __init__(self, body, status=200):
-        self.body, self.status = body, status
-
-    def raise_for_status(self):
-        if self.status >= 400:
-            raise RuntimeError(f"HTTP {self.status}")
-
-    def json(self):
-        return self.body
-
-
-class FakeSession:
-    def __init__(self, resp):
-        self.resp, self.calls = resp, []
-
-    def get(self, url, headers, timeout):
-        self.calls.append((url, headers))
-        return self.resp
-
-
-SETTINGS = {"url": "https://example.test/api/portfolio/holdings/", "auth_scheme": "Bearer", "timeout": 5}
-
-
-def test_fetch_sends_token_and_parses():
-    s = FakeSession(FakeResp([{"ticker": "2330", "shares": 1000}]))
-    r = fetch_holdings(session=s, token="tok", settings=SETTINGS)
-    assert r["holdings"] == {"2330": 1000} and s.calls[0][1]["Authorization"] == "Bearer tok"
-
-
-def test_fetch_http_error_and_missing_token():
-    with pytest.raises(HoldingsAPIError):
-        fetch_holdings(session=FakeSession(FakeResp({}, 503)), token="tok", settings=SETTINGS)
-    with pytest.raises(HoldingsAPIError):
-        fetch_holdings(session=FakeSession(FakeResp([])), token="", settings=SETTINGS)
 
 
 # ---------------------------------------------------------------- 帳本計算
@@ -110,34 +53,41 @@ def write_day(runs, date, ledger, plan_orders=(), rebalance_day=False):
     (d / "portfolio.json").write_text(json.dumps({"rebalance_day": rebalance_day}), encoding="utf-8")
 
 
-def test_live_first_day_api_ok(tmp_path):
-    led = LiveLedger(tmp_path, fetch=lambda: {"holdings": {}, "cash": None, "nav": None, "url": "u", "raw": [], "fetched_at": "t"},
-                     initial_cash=1e9)
+def pack(holdings, cash, nav, as_of, alerts=()):
+    return lambda trade_date, as_of_: {"holdings": holdings, "cash": cash, "nav": nav, "as_of": as_of, "path": "p",
+                                       "raw": {"doc_type": "DataPack", "trade_date": trade_date}, "generated_at": "t",
+                                       "alerts": list(alerts)}
+
+
+def test_live_first_day_datapack(tmp_path):
+    led = LiveLedger(tmp_path, fetch=pack({}, 1e9, 1e9, None), initial_cash=1e9)
     out = tmp_path / "2026-10-26"
     out.mkdir()
     s = led.load("2026-10-26", snap("2026-10-23", {"A": (100, 100)}), out)
-    assert s.holdings == {} and s.cash == 1e9 and s.record["source"] == "api" and s.days_since_rebalance is None
-    assert (out / "holdings_api.json").exists()
+    assert s.holdings == {} and s.cash == 1e9 and s.record["source"] == "datapack" and s.days_since_rebalance is None
+    assert (out / "datapack.json").exists()
 
 
 def test_live_derives_cash_from_fills_and_reconciles(tmp_path):
     write_day(tmp_path, "2026-10-26", {"as_of": "2026-10-23", "holdings": {}, "cash": 1e9},
               [{"ticker": "A", "side": "BUY", "shares": 10000}], rebalance_day=True)
-    api = {"holdings": {"A": 10000}, "cash": None, "nav": 1e9 - 1425 + 10000 * 2, "url": "u", "raw": [], "fetched_at": "t"}
+    cash = 1e9 - 1_000_000 * (1 + book.FEE)
     out = tmp_path / "2026-10-27"
     out.mkdir()
-    s = LiveLedger(tmp_path, fetch=lambda: api).load("2026-10-27", snap("2026-10-26", {"A": (102, 100)}), out)
-    assert s.cash == pytest.approx(1e9 - 1_000_000 * (1 + book.FEE))
-    assert s.record["cash_source"] == "derived" and s.record["fills"] == {"A": 10000}
+    s = LiveLedger(tmp_path, fetch=pack({"A": 10000}, cash, cash + 10000 * 102, "2026-10-26", ["主辦方異常提示"])).load(
+        "2026-10-27", snap("2026-10-26", {"A": (102, 100)}), out)
+    assert s.cash == pytest.approx(cash) and s.holdings == {"A": 10000}
+    assert s.record["cash_source"] == "datapack" and s.record["fills"] == {"A": 10000}
     assert s.record["reconcile"]["status"] == "ok" and s.days_since_rebalance == 0
+    assert s.alerts == ["主辦方異常提示"]
 
 
-def test_live_api_failure_uses_conservative_holdings(tmp_path):
+def test_live_without_datapack_uses_conservative_holdings(tmp_path):
     write_day(tmp_path, "2026-10-27", {"as_of": "2026-10-26", "holdings": {"A": 10000, "B": 5000}, "cash": 1e6},
               [{"ticker": "A", "side": "SELL", "shares": 4000}, {"ticker": "C", "side": "BUY", "shares": 1000}])
 
-    def broken():
-        raise HoldingsAPIError("timeout")
+    def broken(trade_date, as_of):
+        raise DataPackError("沒有資料包")
     out = tmp_path / "2026-10-28"
     out.mkdir()
     s = LiveLedger(tmp_path, fetch=broken).load("2026-10-28", snap("2026-10-27", {"A": (10, 10), "B": (10, 10), "C": (20, 20)}), out)
@@ -146,9 +96,9 @@ def test_live_api_failure_uses_conservative_holdings(tmp_path):
     assert s.record["source"] == "fallback" and any("保守" in a for a in s.alerts)
 
 
-def test_live_api_failure_before_any_run_is_all_cash(tmp_path):
-    def broken():
-        raise HoldingsAPIError("down")
+def test_live_without_datapack_before_any_run_is_all_cash(tmp_path):
+    def broken(trade_date, as_of):
+        raise DataPackError("沒有資料包")
     out = tmp_path / "2026-10-26"
     out.mkdir()
     s = LiveLedger(tmp_path, fetch=broken, initial_cash=1e9).load("2026-10-26", snap("2026-10-23", {}), out)
@@ -171,3 +121,71 @@ def test_sim_ledger_settles_at_vwap(tmp_path):
     after = led.settle({"orders": [{"ticker": "A", "side": "BUY", "shares": 1000}]}, snap("2026-10-27", {"A": (12, 11)}), True, None)
     assert after["holdings"] == {"A": 1000} and after["cash"] == pytest.approx(1e6 - 11000 * (1 + book.FEE))
     assert led.load("2026-10-28", snap("2026-10-27", {"A": (12, 11)}), tmp_path).days_since_rebalance == 0
+
+
+# ---------------------------------------------------------------- 資料包（docs/official/DataPack_spec.md）
+
+def spec_pack(**over):
+    """規格書 §3.1 的形狀：已結算、有部位。"""
+    p = {"schema_version": "3.0", "doc_type": "DataPack", "team_id": "TEAM_042", "trade_date": "2026-10-28",
+         "as_of_date": "2026-10-27", "generated_at": "2026-10-27T18:58:18+08:00", "missing": [],
+         "prev_day_orders": {"outcome": "executed", "void_reasons": [], "excluded_codes": []},
+         "account": {"cash": 135237741.0, "cash_ratio_tradable": 0.135265, "nav_tradable": 999795141.0,
+                     "aum": 999795141.0, "receivable_cash": 0.0, "holdings_count": 2},
+         "holdings": [{"code": "2330", "shares": 73000, "receivable_shares": 0, "close_price": 2585.0, "tradable_weight": 0.188744},
+                      {"code": "6669", "shares": 0, "receivable_shares": 9913, "close_price": 2610.0, "tradable_weight": None},
+                      {"code": "2317", "shares": 267000, "receivable_shares": 0, "close_price": 256.0, "tradable_weight": 0.068366}],
+         "compliance": {"violations": 0, "notices": 0, "incidents": []}}
+    return {**p, **over}
+
+
+def test_datapack_parse_settled():
+    r = datapack.parse(spec_pack(), "2026-10-28", "2026-10-27", team_id="TEAM_042")
+    assert r == {"holdings": {"2330": 73000, "2317": 267000}, "cash": 135237741.0, "nav": 999795141.0, "as_of": "2026-10-27"}
+
+
+def test_datapack_parse_first_day_is_all_cash():
+    p = spec_pack(trade_date="2026-10-27", as_of_date=None, holdings=[],
+                  account={"cash": 1e9, "cash_ratio_tradable": 1.0, "nav_tradable": 1e9, "aum": 1e9,
+                           "receivable_cash": 0.0, "holdings_count": 0})
+    assert datapack.parse(p, "2026-10-27", "2026-10-23", team_id="TEAM_042")["holdings"] == {}
+
+
+@pytest.mark.parametrize("over, msg", [
+    ({"missing": ["prev_settlement"], "account": None, "holdings": None, "as_of_date": None}, "還沒有結算"),
+    ({"trade_date": "2026-10-29"}, "對應交易日"),
+    ({"team_id": "TEAM_043"}, "隊伍"),
+    ({"as_of_date": "2026-10-24"}, "結算日"),
+])
+def test_datapack_parse_rejects(over, msg):
+    with pytest.raises(DataPackError, match=msg):
+        datapack.parse(spec_pack(**over), "2026-10-28", "2026-10-27", team_id="TEAM_042")
+
+
+def test_datapack_official_test_download_is_not_settled():
+    raw = json.loads((ROOT / "docs" / "official" / "DataPack_TEAM_11105_2026-10-22_test.json").read_text(encoding="utf-8"))
+    with pytest.raises(DataPackError, match="還沒有結算"):
+        datapack.parse(raw, "2026-10-22", "2026-10-21")
+
+
+def test_datapack_feedback_reports_previous_day():
+    p = spec_pack(prev_day_orders={"outcome": "voided", "void_reasons": ["oversell"], "excluded_codes": ["3661"]},
+                  compliance={"violations": 1, "notices": 1, "incidents": [
+                      {"date": "2026-10-27", "check_code": "oversell", "status": "fail", "message": "賣出 5,000 股超過庫存 3,000 股"},
+                      {"date": "2026-10-20", "check_code": "cash_ratio", "status": "warn", "message": "舊紀錄"}]})
+    alerts = datapack.feedback(p)
+    assert len(alerts) == 3 and "整批作廢（oversell）" in alerts[0] and "3661" in alerts[1]
+    assert "違規" in alerts[2] and "舊紀錄" not in " ".join(alerts)
+
+
+def test_datapack_load_picks_latest_for_trade_date(tmp_path):
+    early = spec_pack(missing=["prev_settlement"], account=None, holdings=None, as_of_date=None,
+                      generated_at="2026-10-27T18:30:00+08:00")
+    (tmp_path / "1_DataPack_86_2026-10-28.json").write_text(json.dumps(early), encoding="utf-8")
+    (tmp_path / "2_DataPack_86_2026-10-28.json").write_text(json.dumps(spec_pack()), encoding="utf-8")
+    (tmp_path / "3_DataPack_86_2026-10-27.json").write_text(json.dumps(spec_pack(trade_date="2026-10-27")), encoding="utf-8")
+    (tmp_path / "note.json").write_text("not json", encoding="utf-8")
+    r = datapack.load("2026-10-28", "2026-10-27", inbox=tmp_path, team_id="TEAM_042")
+    assert r["path"].endswith("2_DataPack_86_2026-10-28.json") and r["holdings"]["2330"] == 73000
+    with pytest.raises(DataPackError, match="沒有 2026-10-29 的資料包"):
+        datapack.load("2026-10-29", "2026-10-28", inbox=tmp_path, team_id="TEAM_042")

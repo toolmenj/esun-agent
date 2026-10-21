@@ -4,11 +4,6 @@ initial_nav: 1000000000             # 初始 10 億虛擬本金（辦章四）
 contest:
   start_date: "2026-10-27"          # 10/26 光復節補假休市（TWSE 休市表）；第一個繳交窗口 10/26 19:30 起
   end_date: "2026-11-27"
-api:
-  base_url: "https://esun-ai-challenge.tw/api"
-  holdings_endpoint: "/portfolio/holdings/"
-  auth_scheme: "Bearer"             # TODO: 認證方式待主辦方回覆（代辦.md 待確認第 6 題），header 為 Authorization: <scheme> <ESUN_API_TOKEN>
-  timeout: 20                       # 秒；失敗即走保守持股（core/ledger/settlement.py）
 paths:
   runs: logs/runs
   official_docs: docs/official

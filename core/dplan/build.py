@@ -28,7 +28,7 @@ class DayContext:
     team_id: str
     trade_date: str                     # T：委託成交日
     as_of: str                          # T−1：資料日（前一交易日）
-    holdings: dict[str, int]            # 結算後持股（股）——正式環境以 GET /api/portfolio/holdings/ 為準
+    holdings: dict[str, int]            # 結算後持股（股）——正式環境以主辦方資料包為準
     cash: float
     prev_close: dict[str, float]
     market_of: dict[str, str]           # 代號 → "twse" / "tpex"
