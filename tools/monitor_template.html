@@ -77,7 +77,7 @@ svg{display:block;width:100%;height:auto}
   <section class="card">
     <h2>逐日紀錄</h2>
     <div class="tbl"><table id="days"></table></div>
-    <p class="note">淨值是執行當天讀到的「前一交易日收盤」結算淨值。Active Share 是對 30 檔主動 ETF 逐檔計算後的最低值，低於 20% 連續 2 日即取消資格。</p>
+    <p class="note">淨值是執行當天讀到的「前一交易日收盤」結算淨值。Active Share 是對 30 檔主動 ETF 逐檔比較前 15 大後的最低值，低於門檻（目前 15%）連續 2 日即取消資格。</p>
   </section>
 </div>
 
@@ -119,7 +119,7 @@ $("lede").textContent = days.length
     ["相對前 6 名門檻", gap == null ? "–" : spct(gap, 2), navLast.top6 == null ? "未提供行情" : `門檻 ${spct(navLast.top6, 2)}・等權 ${spct(navLast.bench, 2)}`, gap == null ? "" : gap >= 0 ? "ok" : "warn"],
     ["成功繳交", `${C.ok}/${C.total}`, `需 ≥ ${C.need}，還可失敗 ${Math.max(C.fail_budget, 0)} 天・${est}`, C.fail_budget <= 0 ? "bad" : C.failed ? "warn" : "ok"],
     ["警告次數", `${C.warn_days}/${C.warn_max}`, `${C.warn_max} 次取消資格・${westim}`, C.warn_days >= C.warn_max - 1 ? "bad" : C.warn_days ? "warn" : "ok"],
-    ["Active Share 最低", pct(last.as_min), `最差 ${last.as_worst || "–"}・全期最低 ${pct(asMin)}・連續違反 ${C.as_streak} 日`, C.as_streak ? "bad" : last.as_min < 0.3 ? "warn" : "ok"],
+    ["Active Share 最低", pct(last.as_min), `最差 ${last.as_worst || "–"}・全期最低 ${pct(asMin)}・連續違反 ${C.as_streak} 日`, C.as_streak ? "bad" : last.as_min < C.as_floor + 0.05 ? "warn" : "ok"],
     ["科技類占比", pct(last.tech, 0), "說明書「以科技成長股為主」，下限 60%", last.tech < 0.6 ? "bad" : "ok"],
     ["自主校正", last.mode === "failsafe" ? "失效保護" : "加權", Object.entries(last.weights).filter(([, w]) => w > 0).map(([k, w]) => `${k} ${(w * 100).toFixed(0)}%`).join("・"), last.mode === "failsafe" ? "warn" : "ok"],
     ["持股／現金", `${last.holdings} 檔`, `現金 ${pct(last.cash_pct)}（上限 25%）`, last.holdings < 20 || last.holdings > 30 || last.cash_pct > 0.25 ? "bad" : "ok"],
