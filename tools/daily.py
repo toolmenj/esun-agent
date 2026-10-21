@@ -212,7 +212,7 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
     pack_alert = receive_datapack(t, as_of.isoformat(), inbox, log)
     if pack_alert and not rehearsal and target > now.date() and has_prev_ledger(runs, t):
         raise Stop(f"{t} 的 D-Plan 暫不產出，等結算後的資料包：{pack_alert}\n"
-                   f"轉傳後 20:30、21:30、22:30 自動重跑；當日 07:20 仍沒有就改用保守持股產出", code=2)
+                   f"轉傳後 20:30、21:30、22:30 自動重跑；當日 07:20 仍沒有就當天零交易", code=2)
 
     version = f"{now:%H%M}"
     out_dir = runs / t / "versions" / version

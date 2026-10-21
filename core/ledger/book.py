@@ -1,7 +1,7 @@
-"""帳本計算：現金推算、淨值、沒有資料包時的保守持股。成交價 = 當日成交均價，手續費 0.1425%、賣出證交稅 0.3%。
+"""帳本計算：現金推算、淨值、沒有資料包時的可能持股。成交價 = 當日成交均價，手續費 0.1425%、賣出證交稅 0.3%。
 
 ⚠️ 持股基準一律以主辦方資料包為準，不可自行推算（超賣 → 整份拒收 C13）。
-   這裡只推算現金（與資料包對帳），以及沒有資料包時「一定不會超賣」的保守持股。
+   這裡只推算現金（與資料包對帳），以及沒有資料包時「可能持有」的部位（當天零交易，只用來寫續抱決策）。
 """
 
 from pathlib import Path
@@ -33,18 +33,12 @@ def nav(holdings: dict[str, int], cash: float, price: dict[str, float]) -> float
     return cash + sum(n * price[t] for t, n in holdings.items())
 
 
-def conservative(holdings: dict[str, int], cash: float, orders: list[dict], price: dict[str, float]):
-    """沒有資料包時的保守帳：假設之後送出的賣單全部成交、買單全部沒成交 → 持股是實際持股的下界
-    （賣出量不可能超過實際持有）；現金則假設買單全部成交、賣單全部沒成交 → 現金是下界（不會買超）。
-    price 用來估買單金額（取前收即可，委託另留 3% 現金緩衝）。"""
+def possible(holdings: dict[str, int], cash: float, orders: list[dict], price: dict[str, float]):
+    """沒有資料包時，前一筆帳之後的委託不知道有沒有成交：持股假設賣單全沒成交、買單全成交 → 每一檔可能持有的部位
+    都列出（續抱決策才不會漏掉）；現金假設買單全成交、賣單全沒成交 → 下界。price 用來估買單金額（取前收）。"""
     h = dict(holdings)
     for o in orders:
-        if o["side"] == "SELL":
-            left = h.get(o["ticker"], 0) - o["shares"]
-            if left > 0:
-                h[o["ticker"]] = left
-            else:
-                h.pop(o["ticker"], None)
-        else:
+        if o["side"] == "BUY":
+            h[o["ticker"]] = h.get(o["ticker"], 0) + o["shares"]
             cash -= o["shares"] * price.get(o["ticker"], 0) * (1 + FEE)
     return h, cash

@@ -3,7 +3,7 @@
 LiveLedger（正式）：持股與現金以主辦方資料包為準（core/ledger/datapack.py）
   - 另依結算推算現金（前一筆帳 + 持股變動 × 前一交易日成交均價）與資料包對帳
   - 資料包的前一日委託結果（作廢、排除）與違規紀錄轉成告警
-  - 沒有可用的資料包：沿用前一筆帳，假設之後的賣單全成交、買單全沒成交 → 保守持股（不會超賣），照常產出並告警
+  - 沒有可用的資料包：當天零交易並告警（#45）。持股列出前一筆帳加上之後買進、可能持有的部位，只用來寫續抱決策
   - 每天的帳寫在 logs/runs/<日期>/ledger.json（進版控，稽核證據），資料包原檔寫 datapack.json
 SimLedger（--simulate 歷史空跑）：扮演主辦方，以 T 日成交均價模擬成交並結算，帳本在 logs/dryrun_state.json
 """
@@ -31,6 +31,7 @@ class Settled:
     days_since_rebalance: int | None
     record: dict = field(default_factory=dict)       # 寫進 ledger.json
     alerts: list[str] = field(default_factory=list)  # 交給推播（#25）
+    zero_trade: bool = False                         # 持股不可信（沒有資料包）→ 當天不下任何委託（#45）
 
 
 def _runs_before(runs_dir: Path, trade_date: str) -> list[Path]:
@@ -75,7 +76,7 @@ class LiveLedger:
         try:
             api = self.fetch(trade_date, snap.date)
         except DataPackError as exc:
-            alerts.append(f"沒有可用的資料包，改用保守持股：{exc}")
+            alerts.append(f"沒有可用的資料包，當天零交易：{exc}")
             if prev is None:                                  # 開賽首日之前沒有任何委託：全現金是確定的
                 holdings, cash, source = {}, self.initial_cash, "initial"
             else:
@@ -83,7 +84,7 @@ class LiveLedger:
                 plan = next(prev_dir.glob("D-Plan_*.json"), None)
                 if plan:
                     orders = json.loads(plan.read_text(encoding="utf-8")).get("orders", [])
-                holdings, cash = book.conservative(base_h, base_cash, orders, close)
+                holdings, cash = book.possible(base_h, base_cash, orders, close)
                 source = "fallback"
             rec.update(source=source, error=str(exc), cash_source=source)
         else:
@@ -113,7 +114,7 @@ class LiveLedger:
 
         rec.update(holdings=holdings, cash=round(cash, 2), nav_prev_close=round(book.nav(holdings, cash, close), 2),
                    days_since_rebalance=dsr, alerts=alerts)
-        return Settled(holdings, cash, dsr, rec, alerts)
+        return Settled(holdings, cash, dsr, rec, alerts, zero_trade=rec["source"] == "fallback")
 
 
 class SimLedger:

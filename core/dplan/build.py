@@ -200,7 +200,8 @@ def build_dplan(ctx: DayContext) -> dict:
 
     groups = {"in_band": "權重偏離目標小於無交易帶（3%），換手成本高於調整效益，維持不動",
               "top_ranked": f"依{model_txt}仍在續抱範圍（波動前 50 名內前 35 名），動能延續，維持部位",
-              "watch": "排名下滑但尚未跌出續抱範圍，且非換股日，暫不調整、持續觀察"}
+              "watch": "排名下滑但尚未跌出續抱範圍，且非換股日，暫不調整、持續觀察",
+              "frozen": "未取得主辦方前一交易日結算後的持股資料，依推估持股下單可能超賣或交割金額不足，今日全部續抱、不下委託"}
     held = [t for t in sorted(ctx.holdings) if t not in dec_of]
     by_reason: dict[str, list[str]] = {}
     for t in held:

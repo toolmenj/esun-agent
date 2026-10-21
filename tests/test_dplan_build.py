@@ -76,3 +76,15 @@ def test_event_reasons_reach_inferences(tmp_path):
     assert len(veto) == 1 and TICKERS[25] in veto[0]["conclusion"]
     ev_obs = {o["obs_id"] for o in plan["observations"] if o["topic"] == "event"}
     assert ev_obs <= {r for i in plan["inferences"] for r in i["premise_refs"]}
+
+
+def test_zero_trade_day_holds_everything(tmp_path):
+    """沒有資料包（#45）：不下委託，可能持有的每一檔都寫進 no_trade_decisions，仍可提交。"""
+    holdings = {t: 800_000 if i < 10 else 90_000 for i, t in enumerate(TICKERS[:22])}
+    c = ctx(holdings, {})
+    c.hold_reasons = {t: "frozen" for t in holdings}
+    plan = check(c, tmp_path)
+    assert plan["orders"] == [] and plan["decisions"] == []
+    assert {n["ticker"] for n in plan["no_trade_decisions"]} == set(holdings)
+    assert plan["market_view"]["posture"]["net_exposure_intent"] == "hold"
+    assert all("未取得主辦方" in n["reason"] for n in plan["no_trade_decisions"])
