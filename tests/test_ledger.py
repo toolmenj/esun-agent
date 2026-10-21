@@ -1,4 +1,4 @@
-"""持股以主辦方結算為準（#19、#40）：現金推算、對帳、資料包接續帳本、沒有資料包時的保守持股。不需網路。"""
+"""持股以主辦方結算為準（#19、#40、#45）：現金推算、對帳、資料包接續帳本、沒有資料包時零交易。不需網路。"""
 import json
 from pathlib import Path
 
@@ -28,12 +28,13 @@ def test_derive_cash_fee_and_tax():
     assert cash == pytest.approx(1_000_000 + 100000 * (1 - book.FEE - book.TAX) - 50000 * (1 + book.FEE))
 
 
-def test_conservative_never_oversells():
-    h, cash = book.conservative({"A": 3000, "B": 1000}, 100.0,
-                                [{"ticker": "A", "side": "SELL", "shares": 2000},
-                                 {"ticker": "B", "side": "SELL", "shares": 1000},
-                                 {"ticker": "C", "side": "BUY", "shares": 1000}], {"C": 0.05})
-    assert h == {"A": 1000} and cash == pytest.approx(100.0 - 50 * (1 + book.FEE))
+def test_possible_positions_list_everything_maybe_held():
+    h, cash = book.possible({"A": 3000, "B": 1000}, 100.0,
+                            [{"ticker": "A", "side": "SELL", "shares": 2000},
+                             {"ticker": "B", "side": "SELL", "shares": 1000},
+                             {"ticker": "C", "side": "BUY", "shares": 1000}], {"C": 0.05})
+    assert h == {"A": 3000, "B": 1000, "C": 1000}                  # 賣單可能沒成交、買單可能成交：都要寫續抱
+    assert cash == pytest.approx(100.0 - 50 * (1 + book.FEE))
 
 
 def test_reconcile_threshold():
@@ -82,7 +83,7 @@ def test_live_derives_cash_from_fills_and_reconciles(tmp_path):
     assert s.alerts == ["主辦方異常提示"]
 
 
-def test_live_without_datapack_uses_conservative_holdings(tmp_path):
+def test_live_without_datapack_is_zero_trade(tmp_path):
     write_day(tmp_path, "2026-10-27", {"as_of": "2026-10-26", "holdings": {"A": 10000, "B": 5000}, "cash": 1e6},
               [{"ticker": "A", "side": "SELL", "shares": 4000}, {"ticker": "C", "side": "BUY", "shares": 1000}])
 
@@ -91,9 +92,9 @@ def test_live_without_datapack_uses_conservative_holdings(tmp_path):
     out = tmp_path / "2026-10-28"
     out.mkdir()
     s = LiveLedger(tmp_path, fetch=broken).load("2026-10-28", snap("2026-10-27", {"A": (10, 10), "B": (10, 10), "C": (20, 20)}), out)
-    assert s.holdings == {"A": 6000, "B": 5000}                # 賣單當作成交、買單當作沒成交
+    assert s.zero_trade and s.holdings == {"A": 10000, "B": 5000, "C": 1000}
     assert s.cash == pytest.approx(1e6 - 20000 * (1 + book.FEE))
-    assert s.record["source"] == "fallback" and any("保守" in a for a in s.alerts)
+    assert s.record["source"] == "fallback" and any("零交易" in a for a in s.alerts)
 
 
 def test_live_without_datapack_before_any_run_is_all_cash(tmp_path):

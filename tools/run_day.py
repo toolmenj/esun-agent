@@ -7,7 +7,7 @@
 
 這是 Part D 的端到端骨架：
 - 資料：Part A 正式資料層（core/store/snapshot.py，先跑 python -m core.data.collect）；--data research 改讀研究資料
-- 帳本：正式執行以主辦方資料包為準（core/ledger/settlement.LiveLedger，沒有資料包走保守持股並告警）；
+- 帳本：正式執行以主辦方資料包為準（core/ledger/settlement.LiveLedger，沒有資料包當天零交易並告警）；
         --simulate 由 SimLedger 扮演主辦方模擬成交，帳本在 logs/dryrun_state.json
 - 組合：core/portfolio/construct.plan_trades（目標組合 → 再平衡 → 產業占比 → Active Share → 合規預檢）
 - 證據鏈：固定模板（core/dplan/build.py）；之後可改由 skills/ 的 LLM 版本撰寫
@@ -202,7 +202,8 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
         except Exception as exc:                                # noqa: BLE001  交給合規檢查回報 error
             benchmarks = _Unavailable(exc)
     tp = plan_trades(signals, holdings, prev_close, nav, rebalance_day,
-                     failsafe=calibration.get("mode") == "failsafe", params=params, benchmarks=benchmarks)
+                     failsafe=calibration.get("mode") == "failsafe", params=params, benchmarks=benchmarks,
+                     frozen=settled.zero_trade)
     trade, reasons = tp.trade, tp.reasons
     write_json(out_dir / "theme.json", tp.theme)
     write_json(out_dir / "active_share.json", {k: v for k, v in tp.active_share.items() if k != "swapped_out"})

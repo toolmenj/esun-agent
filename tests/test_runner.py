@@ -251,7 +251,7 @@ def test_produce_runs_when_datapack_arrived(env, monkeypatch):
 
 def test_produce_falls_back_in_the_morning_without_datapack(env, monkeypatch):
     monkeypatch.setattr(submit, "preflight", lambda *a, **k: ([], []))
-    daily.produce(at(10, 28, 7, 20), **contest_day2(env))                  # 07:20 仍沒有：照常產出（帳本走保守持股）
+    daily.produce(at(10, 28, 7, 20), **contest_day2(env))                  # 07:20 仍沒有：照常產出（帳本判定零交易）
     assert env["calls"] == ["2026-10-28"]
 
 
