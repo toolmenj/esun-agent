@@ -48,7 +48,14 @@ def test_target_core_satellite_and_invest():
     assert len(tw.weights) == P.core_n + P.sat_n
     core = [w for t, w in tw.weights.items() if tw.rationale[t] == "core"]
     assert len(core) == P.core_n and all(w <= 0.10 for w in tw.weights.values())
-    assert sum(tw.weights.values()) == pytest.approx(0.97)
+    assert sum(tw.weights.values()) == pytest.approx(1 - P.first_day_cash)    # 首日全現金：多留現金（#44）
+
+
+def test_first_day_cash_only_when_no_holdings():
+    assert P.first_day_cash == pytest.approx(0.05)
+    some = held({TECH[0]: 0.05})
+    tw = target_weights(signals(TECH[:40]), some, P)
+    assert sum(tw.weights.values()) == pytest.approx(0.97)                 # 有持股的換股日恢復正常投入
 
 
 def test_target_keeps_holdings_within_buffer():
@@ -66,7 +73,7 @@ def test_veto_excluded_and_downweight_multiplied():
            order[1]: EventAdjustment(order[1], "downweight", 0.5, "訴訟", news())}
     tw = target_weights(signals(order, adj), {}, P)
     assert order[0] not in tw.weights
-    assert tw.weights[order[1]] == pytest.approx(P.core_w * P.scale(False) * 0.5)
+    assert tw.weights[order[1]] == pytest.approx(P.core_w * P.scale(False, first_day=True) * 0.5)
 
 
 def test_rebalance_band_keeps_small_deviation():

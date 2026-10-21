@@ -32,6 +32,7 @@ class Params:
     keep_buffer: int
     band: float
     cash_on_failsafe: float
+    first_day_cash: float                 # 首日全現金建倉時至少保留的現金（#44）
     trim_at: float                        # 單檔超過即強制減回目標（上限 10% 前的緩衝）
     min_count: int
     max_count: int
@@ -45,8 +46,9 @@ class Params:
     def cap(self, ticker: str) -> float:
         return self.max_weight_exceptions.get(ticker, self.max_weight)
 
-    def scale(self, failsafe: bool) -> float:
-        s = INVEST / (self.core_n * self.core_w + self.sat_n * self.sat_w)
+    def scale(self, failsafe: bool, first_day: bool = False) -> float:
+        invest = min(INVEST, 1 - self.first_day_cash) if first_day else INVEST
+        s = invest / (self.core_n * self.core_w + self.sat_n * self.sat_w)
         return s * ((1 - self.cash_on_failsafe) if failsafe else 1.0)
 
 
@@ -60,7 +62,7 @@ def load_params() -> Params:
     risk = _yaml("rules/risk_limits.yaml")
     return Params(core_n=pf["core_n"], core_w=pf["core_w"], sat_n=pf["sat_n"], sat_w=pf["sat_w"],
                   rebalance_every=pf["rebalance_every"], keep_buffer=pf["keep_buffer"], band=pf["band"],
-                  cash_on_failsafe=pf.get("cash_on_failsafe", 0.0),
+                  cash_on_failsafe=pf.get("cash_on_failsafe", 0.0), first_day_cash=pf.get("first_day_cash", 0.0),
                   trim_at=risk["rebalance"]["tier1_forced_trim"]["trigger_weight"],
                   min_count=comp["holdings"]["min_count"], max_count=comp["holdings"]["max_count"],
                   max_weight=comp["weights"]["default_max"],
@@ -75,9 +77,10 @@ def ranked(signals: SignalSet) -> list[str]:
 
 def target_weights(signals: SignalSet, holdings: dict[str, int], params: Params, failsafe: bool = False) -> TargetWeights:
     """換股日的目標組合：核心 core_n 檔 × core_w、衛星 sat_n 檔 × sat_w，等比例放大到總投入 INVEST。
-    已持有且仍在前 keep_top 名者優先保留（降低換手）；事件降權（downweight）乘上 multiplier。"""
+    已持有且仍在前 keep_top 名者優先保留（降低換手）；事件降權（downweight）乘上 multiplier。
+    沒有任何持股（首日全現金建倉）時總投入降為 1 − first_day_cash，避免交割金額不足整批作廢（#44）。"""
     order = ranked(signals)
-    scale = params.scale(failsafe)
+    scale = params.scale(failsafe, first_day=not holdings)
     n = params.core_n + params.sat_n
     keep = [t for t in order[:params.keep_top] if t in holdings]
     chosen = sorted((keep + [t for t in order if t not in keep])[:n], key=order.index)
