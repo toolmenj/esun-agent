@@ -286,6 +286,56 @@ def test_receive_datapack_acknowledges_forwarded_file(tmp_path, monkeypatch):
     assert sent and "交易日 2026-10-22" in sent[0] and "缺 prev_settlement" in sent[0]
 
 
+def recheck_env(env, adjust_after=None, fail=False):
+    """晚上 19:45 產出 10/27 的版本後，換成早上重跑用的假 run_day：記錄 news_until，回傳指定的事件調整。"""
+    (env["market"] / "daily" / "20261023.json").write_text(DAY_1023, encoding="utf-8")
+    assert daily.produce(at(10, 26, 19, 45), **env["kw"]) == 0
+    evening = env["kw"]["run"]
+    seen = []
+
+    def morning(t, **kw):
+        seen.append(kw.get("news_until"))
+        if fail:
+            raise RuntimeError("LLM 逾時")
+        r = evening(t, **kw)
+        r["event_adjust"] = adjust_after or {}
+        return r
+
+    kw = {**env["kw"], "run": morning}
+    kw.pop("clock_now")
+    return kw, seen
+
+
+def test_recheck_keeps_evening_version_when_events_unchanged(env):
+    kw, seen = recheck_env(env)
+    assert daily.recheck(at(10, 27, 7, 22), clock_now=lambda: at(10, 27, 8, 0), **kw) == 0
+    ptr = submit.ready("2026-10-27", env["runs"])
+    assert ptr["version"] == "1945" and seen == ["2026-10-27T07:22:00+08:00"]
+    assert (env["runs"] / "2026-10-27" / "versions" / "0722" / "run.json").exists()   # 重跑結果留存備查
+    assert len(env["sent"]) == 1                                                       # 只有晚上那則
+
+
+def test_recheck_switches_version_when_premarket_news_changes_events(env):
+    kw, _ = recheck_env(env, adjust_after={"4979": "veto"})
+    assert daily.recheck(at(10, 27, 7, 22), clock_now=lambda: at(10, 27, 8, 0), **kw) == 0
+    assert submit.ready("2026-10-27", env["runs"])["version"] == "0722"
+    text, file = env["sent"][-1]
+    assert "盤前重訊改版" in text and "4979 無 → veto" in text and file is not None
+
+
+def test_recheck_failure_keeps_evening_version(env):
+    kw, _ = recheck_env(env, fail=True)
+    assert daily.recheck(at(10, 27, 7, 22), clock_now=lambda: at(10, 27, 8, 0), **kw) == 1
+    assert submit.ready("2026-10-27", env["runs"])["version"] == "1945"
+    assert "盤前重跑失敗" in env["sent"][-1][0]
+
+
+def test_recheck_without_designated_file_does_nothing(env):
+    kw = {**env["kw"]}
+    kw.pop("clock_now")
+    assert daily.recheck(at(10, 27, 7, 22), **kw) == 0 and env["calls"] == []
+
+
 def test_auto_mode_switches_on_contest_start():
     assert daily.is_rehearsal("2026-10-23", "auto") and not daily.is_rehearsal("2026-10-27", "auto")
     assert daily.is_rehearsal("2026-10-27", "rehearsal") and not daily.is_rehearsal("2026-10-20", "live")
@@ -365,6 +415,7 @@ def test_schedule_file_is_valid():
     assert names[0] == "collect-morning" and "produce-evening" in names
     evening = {j["name"]: j["_at"] for j in jobs}
     assert evening["collect-evening"] < evening["produce-evening"]          # 先抓資料再產出
+    assert evening["collect-morning"] < evening["produce-morning"] < evening["recheck-morning"] < evening["remind"]
     assert all(Path(ROOT / c).exists() for j in jobs for c in j["cmd"] if c.endswith(".py"))
 
 

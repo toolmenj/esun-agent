@@ -115,6 +115,7 @@ def record(out_dir: Path, result: dict, *, market: Path, active_etf: Path, store
         "commit": _git("rev-parse", "HEAD"), "code_version": result.get("code_version"),
         "timestamps": [result["run_started_at"], result["run_completed_at"]],
         "use_llm": result.get("use_llm", False),
+        "news_until": result.get("news_until"),
         "benchmarks_day": result.get("benchmarks_day"),
         "benchmarks_error": (result.get("active_share") or {}).get("error"),
         "settled": result["settled"],

@@ -2,7 +2,8 @@
 
     python tools/daily.py produce                 # 19:45：明天是交易日就產出明天的 D-Plan
     python tools/daily.py produce --rehearsal     # 強制演練：寫 logs/rehearsal/，不碰正式紀錄、不 push
-    python tools/daily.py remind                  # 07:20：今天要上傳哪個檔案（再傳一次檔案）
+    python tools/daily.py recheck                 # 07:22：納入盤前重訊重跑事件否決，結果不同才改版（#47）
+    python tools/daily.py remind                  # 07:25：今天要上傳哪個檔案（再傳一次檔案）
     python tools/daily.py escalate                # 08:40：今天還沒有上傳紀錄就緊急告警
     python tools/daily.py heartbeat               # 12:00：報平安（沒收到就代表執行機掛了）
 
@@ -177,8 +178,10 @@ def receive_datapack(t: str, as_of: str, inbox: Path, log=print) -> str | None:
 
 def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_override=None, use_llm=None,
             runs=None, market=MARKET, cal_root=None, run=None, collect=None, clock_now=clock.now, log=print,
-            inbox=datapack.INBOX) -> int:
-    """rehearsal=None 依目標日自動判斷（見 is_rehearsal）；use_llm=None 讀 RUNNER_LLM（預設開啟）。"""
+            inbox=datapack.INBOX, news_until=None, keep_if_same=None) -> int:
+    """rehearsal=None 依目標日自動判斷（見 is_rehearsal）；use_llm=None 讀 RUNNER_LLM（預設開啟）。
+    news_until、keep_if_same 給盤前重跑（recheck）用：事件否決看到 news_until 為止的重訊；
+    事件調整與 keep_if_same（已指定版本的 event_adjust）相同就不改版。"""
     use_llm = llm_enabled() if use_llm is None else use_llm
     target = date.fromisoformat(date_override) if date_override else target_date(now, cal_root)
     if target is None:
@@ -214,6 +217,8 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
         raise Stop(f"{t} 的 D-Plan 暫不產出，等結算後的資料包：{pack_alert}\n"
                    f"轉傳後 20:30、21:30、22:30 自動重跑；當日 07:20 仍沒有就當天零交易", code=2)
 
+    if news_until is None and target == now.date():          # 早上產出：事件否決看到現在為止的重訊
+        news_until = now.isoformat(timespec="seconds")
     version = f"{now:%H%M}"
     out_dir = runs / t / "versions" / version
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -222,7 +227,7 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
     from core.store.snapshot import load_snapshots
     snaps = load_snapshots(market, until=as_of.isoformat()) or None   # 只讀依據日以前：正式執行與重放讀到同一份資料
     try:
-        result = run(t, use_llm=use_llm, out_dir=out_dir, runs_dir=runs, quiet=True, snaps=snaps)
+        result = run(t, use_llm=use_llm, out_dir=out_dir, runs_dir=runs, quiet=True, snaps=snaps, news_until=news_until)
     except SystemExit as exc:
         raise Stop(f"{t} run_day 停止：{exc}")
     except Exception as exc:  # noqa: BLE001 — 任何例外都要推播，不能靜默
@@ -240,6 +245,13 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
         except Exception as exc:  # noqa: BLE001
             result["alerts"].append(f"重放輸入封存失敗：{type(exc).__name__}: {exc}")
 
+    changes = None
+    if keep_if_same is not None:
+        changes = event_changes(keep_if_same, result.get("event_adjust") or {})
+        if not changes:
+            log(f"{t} 盤前重訊沒有改變事件調整，沿用已指定的版本（重跑結果留在 versions/{version}）")
+            return 0
+
     blocks, warns = submit.preflight(Path(result["dplan_path"]), t, now=clock_now(), cal_root=cal_root)
     if blocks:
         raise Stop(f"{t} 版本 {version} 未通過提交前檢查，沒有可上傳的檔案：\n- " + "\n- ".join(blocks))
@@ -254,6 +266,9 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
     if use_git and not rehearsal:
         push_err = git_publish(day, f"[run] {t} D-Plan 產出（版本 {version}，{result['code_version']}）")
     head = ("［演練］" if rehearsal else "") + ("⚠️ D-Plan 已產出，但有警告" if warns else "✅ D-Plan 已產出並通過檢查")
+    if changes:
+        head = (("［演練］" if rehearsal else "") + "🔄 盤前重訊改版，請改上傳這個檔案（舊檔作廢）\n事件調整變動："
+                + "；".join(changes))
     text = (f"{head}\n{summary(result, ptr)}\n上傳時段 {ptr['upload_slot']}（截止 {t[5:]} 08:55），只上傳這個檔案。"
             + ("\n警告：\n- " + "\n- ".join(warns) if warns else "")
             + (f"\n紀錄 push 失敗（不影響上傳）：{push_err}" if push_err else ""))
@@ -262,7 +277,42 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
     return 1 if warns or push_err else 0
 
 
+def event_changes(before: dict, after: dict) -> list[str]:
+    """事件調整（代號 → veto／downweight）的差異說明；相同回傳空清單。"""
+    out = []
+    for t in sorted(set(before) | set(after)):
+        if before.get(t) != after.get(t):
+            out.append(f"{t} {before.get(t) or '無'} → {after.get(t) or '無'}")
+    return out
+
+
 # ---------------------------------------------------------------- 早上
+
+
+def recheck(now: datetime, *, rehearsal=None, use_git=True, cal_root=None, runs=None, log=print, **kw) -> int:
+    """07:22 盤前重跑（#47）：今天已有指定檔案時，納入到現在為止的重訊重跑；事件調整不同才改版並推播。
+    重跑失敗沿用已指定的版本並告警，不擋上傳。今天沒有指定檔案時不做事（produce-morning 負責補產）。"""
+    kw_cal = {} if cal_root is None else {"root": cal_root}
+    if not calendar.is_trading_day(now.date(), **kw_cal) or now >= datetime.combine(now.date(), submit.WINDOW_CLOSE, clock.TPE):
+        return 0
+    t = now.date().isoformat()
+    if rehearsal is None:
+        rehearsal = is_rehearsal(t, "auto")
+    runs = Path(runs or (REHEARSAL if rehearsal else RUNS))
+    ptr = submit.ready(t, runs)
+    if ptr is None:
+        log(f"{t} 沒有已指定的檔案，盤前重跑略過")
+        return 0
+    base = json.loads((runs / t / "versions" / ptr["version"] / "run.json").read_text(encoding="utf-8"))
+    try:
+        return produce(now, rehearsal=rehearsal, force=True, use_git=use_git, date_override=t, runs=runs,
+                       cal_root=cal_root, log=log, news_until=now.isoformat(timespec="seconds"),
+                       keep_if_same=base.get("event_adjust") or {}, **kw)
+    except Stop as exc:
+        msg = ("［演練］" if rehearsal else "") + f"⚠️ 盤前重跑失敗，沿用 {ptr['version']} 版本照常上傳：{exc}"
+        notify.send(msg)
+        log(msg)
+        return 1
 
 
 def remind(now: datetime, runs=RUNS, cal_root=None, log=print) -> int:
@@ -318,7 +368,7 @@ def heartbeat(now: datetime, runs=RUNS, market=MARKET, cal_root=None, mode="auto
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("step", choices=("produce", "remind", "escalate", "heartbeat"))
+    ap.add_argument("step", choices=("produce", "recheck", "remind", "escalate", "heartbeat"))
     ap.add_argument("--mode", choices=("auto", "rehearsal", "live"), default=os.environ.get("RUNNER_MODE", "auto"),
                     help="auto：目標日在開賽前就演練（預設，可用環境變數 RUNNER_MODE 改）")
     ap.add_argument("--rehearsal", action="store_true", help="等同 --mode rehearsal")
@@ -333,6 +383,8 @@ def main(argv=None):
         if args.step == "produce":
             return produce(now, rehearsal=rehearsal, force=args.force, use_git=not args.no_git,
                            date_override=args.date)
+        if args.step == "recheck":
+            return recheck(now, rehearsal=rehearsal, use_git=not args.no_git)
         if args.step == "heartbeat":
             return heartbeat(now, mode=mode)
         runs = REHEARSAL if is_rehearsal(now.date().isoformat(), mode) else RUNS
