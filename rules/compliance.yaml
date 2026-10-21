@@ -22,13 +22,13 @@ cash:
   max_pct: 0.25                             # 五(九) 現金需 < 25%
 
 active_share:
-  # 五(十三) 最高風險條款：連續 2 個交易日 < 20% → 直接取消資格，沒有三振緩衝
-  min: 0.20
-  scope: top10_vs_each_active_etf_top10
+  # 五(十三) 最高風險條款：連續 2 個交易日 < 15% → 直接取消資格，沒有三振緩衝（2026-10-06 公告由前 10 大／20% 放寬）
+  min: 0.15
+  scope: top15_vs_each_active_etf_top15
   formula: "0.5 * sum(abs(w_portfolio_i - w_benchmark_i))"
   benchmark_file: rules/active_etf_benchmark.yaml
   consecutive_days_to_disqualify: 2
-  data_source: null                         # ← 未解決，見 代辦.md P0-3
+  data_source: moneydj_basic0007b          # core/portfolio/active_share.py（主辦方不提供，官方問答 10/17）
 
 trading:
   cash_only: true                           # 五(十) 不可融資融券借券放空當沖

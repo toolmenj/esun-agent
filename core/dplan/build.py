@@ -1,4 +1,4 @@
-"""把一天的選股結果組成 D-Plan（官方 schema v4.0）：
+"""把一天的選股結果組成 D-Plan（官方 schema v4.3）：
 sources → observations → market_view / inferences → decisions / no_trade_decisions → orders → agent_metadata
 
 ID 規則：大寫前綴＋數字，從 1 連續遞增、不跳號、不補零，每日重新起算。
@@ -250,7 +250,7 @@ def build_dplan(ctx: DayContext) -> dict:
     }
 
     return {
-        "schema_version": "4.0", "doc_type": "D-Plan", "team_id": ctx.team_id, "trade_date": ctx.trade_date,
+        "schema_version": "4.3", "doc_type": "D-Plan", "team_id": ctx.team_id, "trade_date": ctx.trade_date,
         "sources": sources, "observations": observations, "market_view": market_view, "inferences": inferences,
         "decisions": decisions, "no_trade_decisions": no_trade, "orders": orders,
         "agent_metadata": {"model_provider": "anthropic", "model_version": ctx.model_version,
