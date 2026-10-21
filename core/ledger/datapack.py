@@ -86,13 +86,13 @@ def load(trade_date: str, as_of: str, inbox: Path = INBOX, team_id: str = TEAM_I
             "generated_at": generated_at, "alerts": feedback(pack)}
 
 
-def download(inbox: Path = INBOX, session=None) -> Path:
-    """以隊員帳號（ESUN_EMAIL／ESUN_PASSWORD，.env，不進版控）登入後台並下載當下的資料包，原樣存進 inbox。
-    只讀：不呼叫檢核或繳交。任何失敗丟 DataPackError（訊息不含帳密與 token）。"""
+def login(session=None) -> requests.Session:
+    """以隊員帳號（ESUN_EMAIL／ESUN_PASSWORD，.env，不進版控）登入後台，回傳帶 session cookie 的 Session。
+    任何失敗丟 DataPackError（訊息不含帳密與 token）。"""
     load_secrets()
     email, password = os.environ.get("ESUN_EMAIL"), os.environ.get("ESUN_PASSWORD")
     if not email or not password:
-        raise DataPackError("未設定 ESUN_EMAIL／ESUN_PASSWORD，無法自動下載資料包")
+        raise DataPackError("未設定 ESUN_EMAIL／ESUN_PASSWORD，無法登入後台")
     s = session or requests.Session()
     try:
         r = s.get(BACKEND + "/api/auth/login?next=/overview", allow_redirects=False, timeout=20)
@@ -104,10 +104,22 @@ def download(inbox: Path = INBOX, session=None) -> Path:
                    headers={"Authorization": "Bearer " + t.json()["access"]})
         a.raise_for_status()
         s.get(a.json()["redirect_url"], allow_redirects=False, timeout=20)
+    except (requests.RequestException, KeyError, ValueError) as exc:
+        raise DataPackError(f"登入後台失敗：{type(exc).__name__}: {exc}") from None
+    return s
+
+
+def download(inbox: Path = INBOX, session=None) -> Path:
+    """登入後台並下載當下的資料包，原樣存進 inbox。只讀：不呼叫檢核或繳交。任何失敗丟 DataPackError。"""
+    try:
+        s = login(session)
+    except DataPackError as exc:
+        raise DataPackError(f"自動下載資料包失敗：{exc}") from None
+    try:
         d = s.get(BACKEND + "/api/data-pack/", timeout=20)
         d.raise_for_status()
         pack = d.json()
-    except (requests.RequestException, KeyError, ValueError) as exc:
+    except (requests.RequestException, ValueError) as exc:
         raise DataPackError(f"自動下載資料包失敗：{type(exc).__name__}: {exc}") from None
     if not isinstance(pack, dict) or pack.get("doc_type") != "DataPack":
         raise DataPackError("自動下載的檔案不是資料包")

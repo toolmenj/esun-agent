@@ -1,11 +1,12 @@
 """提交前把關、待上傳指標、上傳紀錄。檔名 D-Plan_<team_id>_<trade_date>.json，同日重繳同檔名。
 
-主辦方尚未提供提交 API（#10），目前流程是**系統指定、人工上傳**：
+主辦方不提供提交 API，但允許 Agent 自動化操作後台（官方問答 10/17）。流程是**系統指定、自動上傳、人工備援**（#46）：
 
     1. tools/daily.py 產出並驗證後，呼叫 mark_ready() 寫 logs/runs/<日期>/SUBMIT.json，
        指向「最後一個通過檢查的版本」——人不挑版本（workflow/fallback.yaml：不得在版本間挑選）
-    2. 推播把那一個檔案傳到手機；人依 workflow/submit_sop.md 上傳
-    3. 上傳後執行 python -m core.dplan.submit --record <日期>，留下上傳紀錄（次數、時間、檔案 hash）
+    2. upload() 以隊員帳號登入後台，送出與網頁「文件繳交」相同的請求，只上傳那一個檔案，回讀確認後寫上傳紀錄
+    3. 自動上傳失敗時推播檔案，人依 workflow/submit_sop.md 上傳，
+       再執行 python -m core.dplan.submit <日期> --record 留下上傳紀錄（次數、時間、檔案 hash）
 
 繳交窗口（辦法五(三)）：交易日「前一日 19:30」到「當日 08:55」，以主辦方系統時間為準。
 schema 說明另寫 05:00–08:55（待主辦方確認，#10），所以預設上傳時段取兩者交集內的 07:30–08:30。
@@ -18,10 +19,12 @@ import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
+import requests
 import yaml
 
 from core.data import calendar
 from core.dplan.validator import REJECT, WARN, validate
+from core.ledger import datapack
 from core.ops import clock
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,6 +34,10 @@ DAILY_LIMIT = 25
 WINDOW_OPEN = time(19, 30)          # 前一日
 WINDOW_CLOSE = time(8, 55)          # 當日
 UPLOAD_SLOT = (time(7, 30), time(8, 30))
+
+
+class UploadError(RuntimeError):
+    pass
 
 
 def team_id() -> str:
@@ -142,12 +149,49 @@ def record_upload(trade_date: str, note: str = "", runs=RUNS, now: datetime | No
     return rec
 
 
-def submit(path):
-    raise NotImplementedError("主辦方尚未提供提交 API（#10）：請依 workflow/submit_sop.md 手動上傳 SUBMIT.json 指定的檔案")
+def uploaded(trade_date: str, runs=RUNS) -> bool:
+    """SUBMIT.json 指定的版本已有上傳紀錄（改版後舊版本的紀錄不算）。"""
+    ptr = ready(trade_date, runs)
+    return ptr is not None and any(r["sha256"] == ptr["sha256"] for r in submissions(trade_date, runs))
 
 
-def verify_receipt(date):
-    raise NotImplementedError("主辦方尚未提供回執查詢方式（#10）：請在競技場確認並以 --record 留下紀錄")
+def upload(trade_date: str, runs=RUNS, *, now: datetime | None = None, session=None) -> dict:
+    """自動上傳 SUBMIT.json 指定的檔案：hash 相符、在窗口內、未達每日上限才送出；送出後回讀今日繳交狀態，
+    收件編號相符才寫上傳紀錄。任何失敗丟 UploadError（訊息不含帳密與 token），由呼叫端推播請人手動上傳。"""
+    now = now or clock.now()
+    ptr = ready(trade_date, runs)
+    if ptr is None:
+        raise UploadError(f"{trade_date} 沒有 SUBMIT.json：系統沒有指定要上傳的檔案")
+    raw = (Path(runs) / trade_date / ptr["file"]).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != ptr["sha256"]:
+        raise UploadError("檔案內容和系統指定的版本不同（hash 不符），不上傳")
+    opened, closes = window(trade_date)
+    if not opened <= now < closes:
+        raise UploadError(f"現在不在繳交窗口 {opened:%m/%d %H:%M}～{closes:%m/%d %H:%M} 內")
+    if len(submissions(trade_date, runs)) >= DAILY_LIMIT:
+        raise UploadError(f"{trade_date} 已記錄 {DAILY_LIMIT} 次上傳，達每日上限")
+    try:
+        s = datapack.login(session)
+        r = s.post(datapack.BACKEND + "/api/submissions/dplan/", data=raw, timeout=60,
+                   headers={"Content-Type": "application/json", "Accept": "application/json",
+                            "X-CSRFToken": s.cookies.get("csrftoken", ""), "Referer": datapack.BACKEND + "/docs"})
+        if not r.ok:
+            raise UploadError(f"平台回 {r.status_code}：{r.text[:300]}")
+        got = r.json()
+        today = s.get(datapack.BACKEND + "/api/submissions/today/", timeout=20)
+        today.raise_for_status()
+        dplan = today.json().get("dplan") or {}
+    except datapack.DataPackError as exc:
+        raise UploadError(str(exc)) from None
+    except (requests.RequestException, ValueError) as exc:
+        raise UploadError(f"上傳失敗：{type(exc).__name__}: {exc}") from None
+    if got.get("status") != "received" or dplan.get("submission_id") != got.get("id"):
+        raise UploadError(f"回讀不符：送出回應 {got.get('status')}／編號 {got.get('id')}，"
+                          f"今日繳交狀態 {dplan.get('status')}／編號 {dplan.get('submission_id')}")
+    counts = got.get("counts") or {}
+    rec = record_upload(trade_date, f"自動上傳：平台收件編號 {got['id']}，第 {got.get('attempt_no')} 次，"
+                                    f"檢核 {json.dumps(counts, ensure_ascii=False)}", runs, now)
+    return {**rec, "submission_id": got["id"], "counts": counts, "attempts_remaining": got.get("attempts_remaining")}
 
 
 def main(argv=None):
