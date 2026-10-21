@@ -1,0 +1,1 @@
+{"schema_version":"3.0","doc_type":"DataPack","team_id":"TEAM_11105","trade_date":"2026-10-22","as_of_date":null,"generated_at":"2026-10-21T15:12:31.382641+08:00","missing":["prev_settlement","prev_close"],"prev_day_orders":{"outcome":"unknown","void_reasons":[],"excluded_codes":[]},"account":null,"holdings":null,"compliance":{"violations":0,"notices":0,"incidents":[]}}
