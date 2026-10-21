@@ -24,13 +24,7 @@ rebalance:
   tier1_forced_trim:
     trigger_weight: 0.095                   # 逼近 10% 上限前主動退場
     note: 價格波動導致超限有 5 日寬限，但加碼導致超限當日即警告
-  tier2_vol_maintenance:
-    trigger: 個股 20 日波動度掉出母體 top 30
-    frequency: weekly
-  tier3_alpha_rotation:
-    trigger_zscore_gap: 2.0
-    disabled_when_days_remaining: 4         # 剩 ≤4 日關閉換股，避免收尾期承擔成交成本
-
-no_trade_band: 0.015                        # 權重偏離 < 1.5% 不動作
+  # 換股規則（每 5 日、續抱前 35 名、無交易帶 3%）在 config/models.yaml 的 quant.strategy.portfolio，
+  # 由回測選定；2026-10-21 隊長決定刪除未實作的「剩 ≤4 日關閉換股」等舊規則，維持與回測一致
 turnover_budget_total: 1.50                 # 全程 150% NAV
 roundtrip_cost: 0.00585                     # 0.1425%*2 + 0.3%
