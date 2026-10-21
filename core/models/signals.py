@@ -47,7 +47,10 @@ def rank_today(history: list[MarketSnapshot]) -> tuple[dict[str, float], dict]:
 
 
 def build_signals(history: list[MarketSnapshot], news: list[NewsItem] = (), holdings: list[str] = (), *,
-                  client=None, log_dir=None, use_llm: bool = True, alerts: list | None = None) -> SignalSet:
+                  client=None, log_dir=None, use_llm: bool = True, alerts: list | None = None,
+                  news_until: str | None = None) -> SignalSet:
+    """news_until：事件的可用截止時點（ISO 日期時間，例 2026-10-27T07:20:00+08:00）。
+    預設只看到 as_of（前一交易日）當天為止；盤前重跑時傳入執行當下，納入交易日早上的重訊。"""
     latest = max(history, key=lambda s: s.date)
     as_of, revenue = latest.date, latest.revenue
     rank, diag = rank_today(history)
@@ -68,7 +71,7 @@ def build_signals(history: list[MarketSnapshot], news: list[NewsItem] = (), hold
         events = [n for n in news if n.published_at[:10] >= since] + \
             event_veto.revenue_events(revenue, as_of, since)
         try:
-            adjust = event_veto.review(candidates, events, as_of, client=client, llm_cfg=llm_config(),
+            adjust = event_veto.review(candidates, events, news_until or as_of, client=client, llm_cfg=llm_config(),
                                        rules=rules, log_dir=log_dir)
         except Exception as exc:                                  # noqa: BLE001  否決是加分項，不能擋住繳交
             msg = f"LLM 事件否決失敗，當天不做事件調整：{type(exc).__name__}: {exc}"
