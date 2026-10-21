@@ -8,6 +8,8 @@ python research/ml_backtest.py          # 多法 + 自主校正的預測力與�
 python research/optimize.py stage1|stage2|stage3   # 一個月最佳化 → results/optimize.md
 python research/make_compare_page.py    # 各設定比較網站 → results/compare/compare.html
 python research/replay.py               # 正式策略逐日回放 → results/replay/（--strategy five_factor 為舊版）
+python research/history_depth.py        # 執行機歷史起點（2026-01 vs 2024-10）對選股的影響 → results/history_depth.md
+python research/seed_ensemble.py        # 補強候選：LightGBM 多種子平均（結論：不採用）→ results/seed_ensemble.md
 python research/make_replay_page.py     # 回放互動頁 → results/replay/replay.html
 python research/backtest_factors.py     # 舊：五因子權重比較
 python research/momentum_variants.py    # 舊：價格動能定義比較
@@ -60,6 +62,13 @@ python research/momentum_variants.py    # 舊：價格動能定義比較
 - 正式每日執行的今日分數與完整回測逐位元相同
 - 自主校正只用已實現報酬（`tests/test_self_calibrate.py`）
 - 回放機制：同一組持股，回放與無摩擦買進持有一致；隨機 22 檔無摩擦平均＝基準
+
+## 2026-10-21 更新（資料到 10/20）
+
+- 正式策略 2026-08-03 ~ 10-20：+4.1%，150 檔等權 +12.1%；近 2.5 個月仍輸基準，2026 年全期 +125.6%（等權 +81.9%）
+- **執行機只回補 2026-01-02 起**，同一段期間報酬 +0.2%、每日選股與回測只重疊 80% → 執行機要回補到 2024-10-01（`results/history_depth.md`）
+- LightGBM 三種子平均沒有改善，不採用（`results/seed_ensemble.md`）
+- 總檢查紀錄：`docs/review_20261021.md`
 
 ## 已知限制
 
