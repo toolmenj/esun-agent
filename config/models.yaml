@@ -25,5 +25,7 @@ quant:
       keep_buffer: 13                        # 已持有者在前 22 + buffer 名內就續抱
       band: 0.03                             # 權重偏離 < band 不動
       cash_on_failsafe: 0.0                  # 自主校正判定全部失準時，額外保留的現金比例
+      first_day_cash: 0.05                   # 首日全現金建倉的現金下限（#44，2026-10-21 隊長決定）：股數用前收推導、以當日均價成交，
+                                             # 均價高於前收時淨交割金額可能超過現金而整批作廢；之後換股日恢復 INVEST
   m3_overnight: {enabled: false, method: "close/vwap spread"}
   m4_regime:   {enabled: false, method: "market regime classifier"}

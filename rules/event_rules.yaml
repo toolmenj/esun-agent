@@ -12,8 +12,8 @@ categories:
   - id: halt_disaster
     action: veto
     multiplier: 0.0
-    label: 停工或重大災害
-    definition: 工廠停工、火災、地震等災害造成產能重大損失，或主要營運據點停擺
+    label: 全面停工或重大災害
+    definition: 公司全面停工，或火災、地震等災害造成主要營運據點停擺、產能重大損失（單一廠區或部分產線停工屬 partial_halt）
   - id: accounting
     action: veto
     multiplier: 0.0
@@ -41,6 +41,11 @@ categories:
     multiplier: 0.5
     label: 月營收年增率轉負
     definition: 最新公告月營收年增率由正轉負
+  - id: partial_halt                     # 2026-10-21 隊長決定：單一廠區部分停工（例 3037 工安遭勞檢部分停工）降權而非否決
+    action: downweight
+    multiplier: 0.5
+    label: 局部停工或工安事故
+    definition: 單一廠區或部分產線停工（含勞檢部分停工處分）、工安意外、局部災害，未達全面停工或主要營運據點停擺
   - id: guidance_cut
     action: downweight
     multiplier: 0.5

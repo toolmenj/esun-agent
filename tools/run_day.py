@@ -110,13 +110,14 @@ def market_facts(history) -> dict[str, float]:
             "ew_ret_20_pct": float(ew20 * 100)}
 
 
-def load_day_news(as_of):
-    """事件否決用的重訊與處置股（Part A 的 data/news/）：as_of 往前 lookback_days 個日曆日內發布者。
+def load_day_news(as_of, news_until=None):
+    """事件否決用的重訊與處置股（Part A 的 data/news/）：as_of 往前 lookback_days 個日曆日內發布者，
+    到 news_until（盤前重跑：交易日早上的執行當下）為止；細到時分的過濾由 event_veto.review 依 published_at 做。
     沒有資料不中斷，只告警——否決是加分項，不能讓它擋住當天的繳交。"""
     from core.store.news import load_news
     since = (date.fromisoformat(as_of) - timedelta(days=load_rules()["lookback_days"])).isoformat()
     try:
-        news = load_news(since, as_of)
+        news = load_news(since, (news_until or as_of)[:10])
     except Exception as exc:                                    # noqa: BLE001
         return [], f"重訊讀取失敗，事件否決只用月營收：{exc}"
     return news, None
@@ -139,13 +140,15 @@ class _Unavailable:
 
 
 def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, ledger=None, out_dir=None, runs_dir=None,
-            news=None, benchmarks=None, llm_client=None, timestamps=None):
+            news=None, benchmarks=None, llm_client=None, timestamps=None, news_until=None):
     """out_dir：這次執行的產出目錄（tools/daily.py 給 <runs>/<日期>/versions/<時分>/）；
     runs_dir：正式帳本接續的目錄（預設 logs/runs；演練用 logs/rehearsal，不汙染正式紀錄）。
 
     以下四個參數給 tools/replay_day.py 重放用（正式執行不傳）：
     news：事件否決用的重訊（不讀 data/news/）；benchmarks：Active Share benchmark（不連 MoneyDJ）；
-    llm_client：錄製回應的 LLM 客戶端（不呼叫 API）；timestamps：(run_started_at, run_completed_at)。"""
+    llm_client：錄製回應的 LLM 客戶端（不呼叫 API）；timestamps：(run_started_at, run_completed_at)。
+    news_until：事件否決看得到的最晚發布時點（ISO 日期時間）。不傳＝只到 as_of 當天；
+    盤前重跑傳執行當下，納入交易日早上的重訊。重放時要傳回同一個值（寫在結果的 news_until）。"""
     started = timestamps[0] if timestamps else now_ts()
     snaps = snaps or load_history()
     dates = [s.date for s in snaps]
@@ -176,7 +179,7 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
     if news is not None:
         news, news_alert = list(news), None
     else:
-        news, news_alert = load_day_news(as_of) if use_llm else ([], None)
+        news, news_alert = load_day_news(as_of, news_until) if use_llm else ([], None)
     llm_alerts = [news_alert] if news_alert else []
     if use_llm:
         if llm_client is None:
@@ -185,7 +188,7 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
                                             "url": n.url, "authority": n.authority} for n in news])
         write_json(out_dir / "news_items.json", [asdict(n) for n in news])     # 全文：重放輸入（只進封存，不進 git）
     signals = build_signals(history, news=news, holdings=list(holdings), use_llm=use_llm, log_dir=out_dir,
-                            alerts=llm_alerts, client=llm_client)
+                            alerts=llm_alerts, client=llm_client, news_until=news_until)
     calibration = json.loads((out_dir / "calibration.json").read_text(encoding="utf-8"))
 
     nav = ctx_cash + sum(n * prev_close[t] for t, n in holdings.items())
@@ -239,7 +242,7 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
               "tech_share": tp.theme["after"], "ledger": settled.record.get("source"), "alerts": alerts,
               "dplan_path": str(path), "snapshot_hash": last.snapshot_hash, "code_version": ctx.code_version,
               "run_started_at": started, "run_completed_at": ctx.run_completed_at,
-              "news": len(news), "event_adjust": {t: a.action for t, a in signals.event_adjust.items()},
+              "news": len(news), "news_until": news_until, "event_adjust": {t: a.action for t, a in signals.event_adjust.items()},
               "use_llm": use_llm, "benchmarks_day": None if simulate else bench_day,
               "settled": {"holdings": holdings, "cash": settled.cash, "days_since_rebalance": dsr,
                           "alerts": list(settled.alerts), "record": settled.record}}
@@ -263,6 +266,7 @@ def main():
     ap.add_argument("--start")
     ap.add_argument("--days", type=int, default=1)
     ap.add_argument("--llm", action="store_true", help="啟用 LLM 事件否決（呼叫 API）")
+    ap.add_argument("--news-until", help="事件否決納入到這個時點的重訊（ISO，例 2026-10-27T07:20:00+08:00；預設只到前一交易日）")
     ap.add_argument("--simulate", action="store_true", help="以當日均價模擬成交並更新模擬帳本（歷史空跑）")
     ap.add_argument("--state", default=str(SIM_LEDGER), help="--simulate 的模擬結算帳本路徑")
     ap.add_argument("--fresh", action="store_true", help="--simulate 前清空模擬帳本，從全現金開始")
@@ -279,7 +283,8 @@ def main():
         todo = [d for d in dates if d >= args.start][:args.days]
     else:
         todo = [args.date]
-    results = [run_day(d, args.llm, args.simulate, snaps, quiet=len(todo) > 1, ledger=ledger) for d in todo]
+    results = [run_day(d, args.llm, args.simulate, snaps, quiet=len(todo) > 1, ledger=ledger, news_until=args.news_until)
+               for d in todo]
     if len(todo) > 1:
         for r in results:
             print(f"{r['trade_date']} 可提交={r['submittable']} 換股日={r['rebalance_day']} 決策 {r['decisions']} 委託 {r['orders']} "

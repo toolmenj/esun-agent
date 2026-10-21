@@ -201,3 +201,22 @@ def test_llm_failure_does_not_stop_signals(tmp_path):
     assert s.event_adjust == {} and s.return_rank
     assert len(alerts) == 1 and "逾時" in alerts[0]
     assert (tmp_path / "event_veto_error.json").exists()
+
+
+def test_news_until_admits_premarket_news():
+    """盤前重跑（news_until＝交易日早上）才看得到交易日早上的重訊；預設只到 as_of。"""
+    morning = news(1, "1111", "2026-10-09T07:05:00+08:00")
+    client = FakeClient([])
+    event_veto.review(["1111"], [morning], "2026-10-08", client=client, llm_cfg=CFG)
+    assert client.calls == []
+    event_veto.review(["1111"], [morning], "2026-10-09T07:20:00+08:00", client=client, llm_cfg=CFG)
+    assert len(client.calls) == 1
+
+
+def test_partial_halt_is_downweight_not_veto():
+    rules = event_veto.load_rules()
+    cats = {c["id"]: c for c in rules["categories"]}
+    assert cats["partial_halt"]["action"] == "downweight" and cats["halt_disaster"]["action"] == "veto"
+    client = FakeClient([{"ticker": "1111", "category": "partial_halt", "evidence_ids": [1], "reason": "一廠部分停工"}])
+    out = event_veto.review(["1111"], [news(1, "1111")], "2026-10-08", client=client, llm_cfg=CFG)
+    assert out["1111"].action == "downweight" and out["1111"].multiplier == 0.5
