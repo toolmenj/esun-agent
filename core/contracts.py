@@ -11,7 +11,7 @@
     L3 決策   →  TargetWeights
     L4 委託   →  list[Order]
     L5 敘事   →  Observation / Inference / MarketView / Decision / NoTradeDecision
-    L6 組裝   →  D-Plan（由 core/dplan/build.py 組成，欄位對應官方 schema v4.0）
+    L6 組裝   →  D-Plan（由 core/dplan/build.py 組成，欄位對應官方 schema v4.3）
 
 證據鏈那幾個 dataclass 的欄位名稱與官方 `D-Plan.schema.json` 完全一致，
 `to_dict()` 的輸出可直接塞進 D-Plan，不要在這裡自創欄位（schema 的

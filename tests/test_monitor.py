@@ -17,7 +17,7 @@ def test_streak_counts_only_the_tail():
 
 
 def test_active_share_streak_and_estimated_counts():
-    days = [day("d1", 0.15), day("d2", 0.5, warns=["[C-CASH] x"]), day("d3", 0.19, submittable=False), day("d4", 0.18)]
+    days = [day("d1", 0.10), day("d2", 0.5, warns=["[C-CASH] x"]), day("d3", 0.14, submittable=False), day("d4", 0.13)]
     c = counters(days, RULES)
     assert c["as_streak"] == 2 and not c["official"]
     assert c["ok"] == 3 and c["failed"] == 1 and c["fail_budget"] == 1
