@@ -10,6 +10,7 @@ ID 規則：大寫前綴＋數字，從 1 連續遞增、不跳號、不補零�
 from dataclasses import dataclass, field
 
 from core.contracts import EventAdjustment
+from core.portfolio.construct import after_weights, group_weights, load_params
 
 FACT_LABELS = {  # 個股事實：鍵 → (說明, 單位)
     "mom_60_20_pct": ("第 60 至第 20 個交易日前的漲幅", "%"),
@@ -137,6 +138,9 @@ def build_dplan(ctx: DayContext) -> dict:
             obs_of.setdefault(f"ev:{t}", []).append(oid)
 
     # ---------------- ③ decisions（先決定動作，posture 依委託加總）
+    pp = load_params()
+    group_of = {t: g for g, ts in pp.groups.items() for t in ts}
+    gw = group_weights(after_weights({t: w for t, w in ctx.trade_targets.items()}, ctx.holdings, ctx.prev_close, nav), pp)
     trades = []
     for t in sorted(ctx.trade_targets):
         w = round(min(ctx.trade_targets[t], 0.25 if t == "2330" else 0.10), 6)
@@ -194,7 +198,8 @@ def build_dplan(ctx: DayContext) -> dict:
         did = D.next()
         dec_of[t] = did
         decisions.append({"decision_id": did, "ticker": t, "action": action, "target_weight": w, "inference_refs": [iid],
-                          "risk_check": f"目標 {w:.1%} ≤ 上限 {'25' if t == '2330' else '10'}%"})
+                          "risk_check": (f"目標 {w:.1%} ≤ 上限 {'25' if t == '2330' else '10'}%"
+                                         + (f"；{group_of[t]}合計 {gw.get(group_of[t], 0):.1%} ≤ {pp.group_cap:.0%}" if t in group_of else ""))[:300]})
         orders.append({"ticker": t, "side": "BUY" if delta > 0 else "SELL", "shares": abs(delta), "decision_ref": did,
                        "derivation_detail": f"floor({w}×{nav:,.0f}/{ctx.prev_close[t]}/1000)×1000={delta + ctx.holdings.get(t, 0):,}；現持 {ctx.holdings.get(t, 0):,}"[:300]})
 

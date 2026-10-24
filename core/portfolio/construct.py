@@ -38,6 +38,8 @@ class Params:
     max_count: int
     max_weight: float
     max_weight_exceptions: dict = field(default_factory=dict)
+    group_cap: float = 1.0                # 同集團合計上限（#58）
+    groups: dict = field(default_factory=dict)   # {集團: [代號]}
 
     @property
     def keep_top(self) -> int:            # 已持有者在前 keep_top 名內就續抱
@@ -64,6 +66,8 @@ def load_params() -> Params:
                   rebalance_every=pf["rebalance_every"], keep_buffer=pf["keep_buffer"], band=pf["band"],
                   cash_on_failsafe=pf.get("cash_on_failsafe", 0.0), first_day_cash=pf.get("first_day_cash", 0.0),
                   trim_at=risk["rebalance"]["tier1_forced_trim"]["trigger_weight"],
+                  group_cap=risk.get("group_cap", {}).get("max_weight", 1.0),
+                  groups={g: [str(t) for t in ts] for g, ts in risk.get("group_cap", {}).get("groups", {}).items()},
                   min_count=comp["holdings"]["min_count"], max_count=comp["holdings"]["max_count"],
                   max_weight=comp["weights"]["default_max"],
                   max_weight_exceptions={str(k): v for k, v in comp["weights"]["exceptions"].items()})
@@ -110,21 +114,49 @@ def ranked_buyable(signals: SignalSet, prev_close: dict[str, float], nav: float,
 
 
 def fill_lots(target: TargetWeights, signals: SignalSet, prev_close: dict[str, float], nav: float, params: Params,
-              failsafe: bool = False) -> TargetWeights:
-    """目標組合裡買不到一張的標的（衛星或降權後的權重太小）換成排名其後、買得到的候選。"""
+              failsafe: bool = False, exclude: set | None = None) -> TargetWeights:
+    """目標組合裡買不到一張的標的（衛星或降權後的權重太小）換成排名其後、買得到的候選；
+    檔數不足 core_n + sat_n（例如集團上限削掉一檔）也用同樣方式補足。exclude：不得遞補的標的。"""
     weights, why = dict(target.weights), dict(target.rationale)
     dropped = [t for t, w in weights.items() if not lot_ok(t, w, prev_close, nav)]
-    if not dropped:
+    if not dropped and len(weights) >= params.core_n + params.sat_n:
         return target
+    block = set(dropped) | set(exclude or ())                 # 不得遞補：剛被拿掉的、以及已達上限集團的成員
     for t in dropped:
         weights.pop(t), why.pop(t)
     sat = params.sat_w * params.scale(failsafe)
     for c in ranked_buyable(signals, prev_close, nav, params, failsafe):
         if len(weights) >= params.core_n + params.sat_n:
             break
-        if c not in weights and c not in dropped and not (c in signals.event_adjust and signals.event_adjust[c].action == "veto"):
+        if c not in weights and c not in block and not (c in signals.event_adjust and signals.event_adjust[c].action == "veto"):
             weights[c], why[c] = min(sat, params.cap(c)), "satellite；遞補買不到一張的標的"
     return TargetWeights(date=target.date, weights=weights, rationale=why)
+
+
+def group_weights(weights: dict[str, float], params: Params) -> dict[str, float]:
+    """各集團在 weights 裡的合計權重（只列有持有的集團）。"""
+    out = {g: sum(weights.get(t, 0.0) for t in ts) for g, ts in params.groups.items()}
+    return {g: round(w, 6) for g, w in out.items() if w > 0}
+
+
+def cap_groups(target: TargetWeights, signals: SignalSet, params: Params) -> tuple[TargetWeights, list[dict]]:
+    """同集團合計超過 group_cap 時，由排名低者依序削減到上限；削掉的權重留現金（#58）。回傳 (新目標, 削減紀錄)。"""
+    weights, why, trimmed = dict(target.weights), dict(target.rationale), []
+    order = ranked(signals)
+    for g, ts in params.groups.items():
+        held = sorted([t for t in ts if t in weights], key=lambda t: -order.index(t) if t in order else 1)   # 排名低者先削
+        total = sum(weights[t] for t in held)
+        for t in held:
+            if total <= params.group_cap + 1e-9:
+                break
+            cut = min(weights[t], total - params.group_cap)
+            trimmed.append({"group": g, "ticker": t, "from": round(weights[t], 6), "to": round(weights[t] - cut, 6)})
+            weights[t] = round(weights[t] - cut, 6)
+            why[t] += f"；{g}合計上限 {params.group_cap:.0%} 削減"
+            total -= cut
+            if weights[t] <= 0:
+                weights.pop(t), why.pop(t)
+    return TargetWeights(date=target.date, weights=weights, rationale=why), trimmed
 
 
 def after_weights(trade: dict[str, float], holdings: dict[str, int], prev_close: dict[str, float], nav: float) -> dict[str, float]:
@@ -185,6 +217,7 @@ class TradePlan:
     theme: dict
     active_share: dict
     precheck: list[str]
+    groups: dict = field(default_factory=dict)      # {"after": {集團: 合計權重}, "cap": 上限, "trimmed": [...]}
 
 
 def plan_trades(signals: SignalSet, holdings: dict[str, int], prev_close: dict[str, float], nav: float,
@@ -200,11 +233,17 @@ def plan_trades(signals: SignalSet, holdings: dict[str, int], prev_close: dict[s
         return TradePlan({}, {t: "frozen" for t in holdings}, None, theme_report, as_report,
                          precheck({}, holdings, prev_close, nav, params))
     target = target_weights(signals, holdings, params, failsafe) if (rebalance_day or not holdings) else None
+    trimmed = []
     if target is not None:
         target = fill_lots(target, signals, prev_close, nav, params, failsafe)
+        target, trimmed = cap_groups(target, signals, params)
+        if trimmed:                                            # 削到 0 的集團成員會少一檔：遞補時避開已達上限的集團
+            capped = {t for x in trimmed for t in params.groups[x["group"]]}
+            target = fill_lots(target, signals, prev_close, nav, params, failsafe, exclude=capped)
     trade, reasons = apply_rebalance(signals, holdings, prev_close, nav, target, params, failsafe)
     trade, theme_report = theme_guard(trade, holdings, prev_close, nav, signals)
     trade, as_report = active_share_guard(trade, holdings, prev_close, nav, signals, benchmarks)
     for t in as_report.get("swapped_out", []) + [o for o, _ in theme_report["swaps"]]:
         reasons.pop(t, None)
-    return TradePlan(trade, reasons, target, theme_report, as_report, precheck(trade, holdings, prev_close, nav, params))
+    groups = {"after": group_weights(after_weights(trade, holdings, prev_close, nav), params), "cap": params.group_cap, "trimmed": trimmed}
+    return TradePlan(trade, reasons, target, theme_report, as_report, precheck(trade, holdings, prev_close, nav, params), groups)

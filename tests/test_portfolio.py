@@ -155,3 +155,18 @@ def test_plan_trades_frozen_places_no_orders():
     assert tp.trade == {} and tp.reasons == {t: "frozen" for t in h} and tp.target is None
     assert tp.theme["swaps"] == [] and tp.active_share["swaps"] == []
     assert any("超過上限" in m for m in tp.precheck)                # 預檢照樣回報，交給告警
+
+
+def test_group_cap_trims_lowest_ranked_member():
+    """同集團合計 > 15% 時由排名低者削減到 15%，削掉的留現金（#58）。"""
+    from core.portfolio.construct import group_weights
+    assert P.group_cap == pytest.approx(0.15) and "1301" in P.groups["台塑集團"]
+    order = ["1301", "1303", "6505"] + [t for t in TECH[:40] if t not in ("1301", "1303", "6505")]   # 三檔台塑都在核心
+    tp = plan_trades(signals(order), {}, prices(order), NAV, True, params=P, benchmarks={})
+    gw = group_weights(tp.target.weights, P)
+    assert gw["台塑集團"] == pytest.approx(0.15, abs=1e-6)
+    assert tp.target.weights["1301"] == pytest.approx(P.core_w * P.scale(False, first_day=True))     # 排名最高的不動
+    assert "6505" not in tp.target.weights                                                           # 排名最低的削到 0、換人
+    assert tp.target.weights["1303"] == pytest.approx(0.15 - tp.target.weights["1301"], abs=1e-6)   # 次低的削到剛好 15%
+    assert tp.groups["trimmed"] and tp.groups["after"]["台塑集團"] == pytest.approx(0.15, abs=1e-6)
+    assert len(tp.target.weights) == 22 and "1326" not in tp.target.weights                           # 遞補不會再補同集團
