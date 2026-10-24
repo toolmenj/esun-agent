@@ -422,15 +422,21 @@ def test_upload_step_failure_asks_for_manual_upload(produced, monkeypatch, cal):
     assert daily.escalate(at(10, 27, 8, 40), runs, cal) == 2
 
 
-def test_produce_uploads_when_window_open(env, monkeypatch, cal):
-    """模式與目標日相符（開賽前演練）且在窗口內：產出後立即上傳。"""
+def test_rehearsal_does_not_upload_or_alarm(env, monkeypatch, cal):
+    """開賽前演練：產出後不上傳（平台演練窗口只收 10/27）；remind 不叫人上傳、escalate 不告警。"""
     backend = FakeBackend()
     monkeypatch.setattr(submit.datapack, "login", lambda session=None: backend)
     monkeypatch.setattr(submit, "preflight", lambda *a, **k: ([], []))
     (env["market"] / "daily" / "20261021.json").write_text(DAY_1023.replace("2026-10-23", "2026-10-21"), encoding="utf-8")
     kw = {**env["kw"], "rehearsal": None, "clock_now": lambda: at(10, 21, 19, 45)}
+    sent = []
+    monkeypatch.setattr(daily.notify, "send", lambda text, file=None: sent.append((text, file)))
     daily.produce(at(10, 21, 19, 45), **kw)
-    assert len(backend.posted) == 1 and submit.uploaded("2026-10-22", env["runs"])
+    assert submit.ready("2026-10-22", env["runs"]) and backend.posted == [] and not submit.uploaded("2026-10-22", env["runs"])
+    sent.clear()
+    assert daily.remind(at(10, 22, 7, 25), env["runs"], cal, rehearsal=True) == 0
+    assert len(sent) == 1 and "不需上傳" in sent[0][0] and sent[0][1] is None
+    assert daily.escalate(at(10, 22, 8, 40), env["runs"], cal, rehearsal=True) == 0 and len(sent) == 1
 
 
 def test_auto_mode_switches_on_contest_start():
