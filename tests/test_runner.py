@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
+import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -336,6 +337,102 @@ def test_recheck_without_designated_file_does_nothing(env):
     assert daily.recheck(at(10, 27, 7, 22), **kw) == 0 and env["calls"] == []
 
 
+class FakeResp:
+    def __init__(self, status, body):
+        self.status_code, self.ok, self._body, self.text = status, status < 400, body, json.dumps(body)
+
+    def json(self):
+        return self._body
+
+    def raise_for_status(self):
+        if not self.ok:
+            raise requests.HTTPError(str(self.status_code))
+
+
+class FakeBackend:
+    """假的後台：記錄送出的內容，回應收件；today 可改成回讀不符。"""
+    def __init__(self, status=201, today_id=None):
+        self.posted, self.status, self.today_id, self.cookies = [], status, today_id, {"csrftoken": "c"}
+
+    def post(self, url, data, timeout, headers):
+        self.posted.append(data)
+        return FakeResp(self.status, {"id": 269, "status": "received", "attempt_no": len(self.posted),
+                                      "counts": {"bad": 0, "warn": 0, "pass": 11}, "attempts_remaining": 24})
+
+    def get(self, url, timeout):
+        return FakeResp(200, {"dplan": {"status": "received", "submission_id": self.today_id or 269}})
+
+
+@pytest.fixture
+def produced(env, monkeypatch):
+    """10/26 19:45 產出 10/27 的檔案；後台登入改成假的。"""
+    (env["market"] / "daily" / "20261023.json").write_text(DAY_1023, encoding="utf-8")
+    daily.produce(at(10, 26, 19, 45), **env["kw"])
+    backend = FakeBackend()
+    monkeypatch.setattr(submit.datapack, "login", lambda session=None: session or backend)
+    return {**env, "backend": backend}
+
+
+def test_upload_sends_designated_file_and_records(produced):
+    runs, b = produced["runs"], produced["backend"]
+    rec = submit.upload("2026-10-27", runs, now=at(10, 27, 7, 24))
+    ptr = submit.ready("2026-10-27", runs)
+    assert b.posted == [(runs / "2026-10-27" / ptr["file"]).read_bytes()]          # 原檔位元組，不重新序列化
+    assert rec["submission_id"] == 269 and rec["in_window"] and submit.uploaded("2026-10-27", runs)
+
+
+def test_upload_refuses_before_sending(produced, monkeypatch):
+    runs, b = produced["runs"], produced["backend"]
+    with pytest.raises(submit.UploadError, match="窗口"):
+        submit.upload("2026-10-27", runs, now=at(10, 27, 9, 0))
+    monkeypatch.setattr(submit, "DAILY_LIMIT", 0)
+    with pytest.raises(submit.UploadError, match="上限"):
+        submit.upload("2026-10-27", runs, now=at(10, 27, 7, 24))
+    (runs / "2026-10-27" / submit.ready("2026-10-27", runs)["file"]).write_text("{}", encoding="utf-8")
+    with pytest.raises(submit.UploadError, match="hash"):
+        submit.upload("2026-10-27", runs, now=at(10, 27, 7, 24))
+    assert b.posted == [] and submit.submissions("2026-10-27", runs) == []
+
+
+def test_upload_readback_mismatch_is_not_recorded(produced):
+    runs = produced["runs"]
+    with pytest.raises(submit.UploadError, match="回讀不符"):
+        submit.upload("2026-10-27", runs, now=at(10, 27, 7, 24), session=FakeBackend(today_id=1))
+    with pytest.raises(submit.UploadError, match="平台回 400"):
+        submit.upload("2026-10-27", runs, now=at(10, 27, 7, 24), session=FakeBackend(status=400))
+    assert submit.submissions("2026-10-27", runs) == []
+
+
+def test_upload_step(produced, monkeypatch, cal):
+    runs, sent, b = produced["runs"], produced["sent"], produced["backend"]
+    assert daily.upload(at(10, 27, 7, 24), runs, rehearsal=True, cal_root=cal) == 0 and b.posted == []   # 強制演練不上傳
+    assert daily.upload(at(10, 27, 7, 24), runs, cal_root=cal) == 0
+    assert "已自動上傳" in sent[-1][0] and len(b.posted) == 1
+    assert daily.upload(at(10, 27, 8, 10), runs, cal_root=cal) == 0 and len(b.posted) == 1              # 同版本不重傳
+    assert daily.remind(at(10, 27, 7, 25), runs, cal) == 0 and daily.escalate(at(10, 27, 8, 40), runs, cal) == 0
+
+
+def test_upload_step_failure_asks_for_manual_upload(produced, monkeypatch, cal):
+    runs, sent = produced["runs"], produced["sent"]
+    monkeypatch.setattr(submit.datapack, "login", lambda session=None: (_ for _ in ()).throw(
+        submit.datapack.DataPackError("登入後台失敗：ConnectionError: x")))
+    assert daily.upload(at(10, 27, 7, 24), runs, cal_root=cal) == 2
+    text, file = sent[-1]
+    assert "自動上傳失敗" in text and "手動上傳" in text and file is not None
+    assert daily.escalate(at(10, 27, 8, 40), runs, cal) == 2
+
+
+def test_produce_uploads_when_window_open(env, monkeypatch, cal):
+    """模式與目標日相符（開賽前演練）且在窗口內：產出後立即上傳。"""
+    backend = FakeBackend()
+    monkeypatch.setattr(submit.datapack, "login", lambda session=None: backend)
+    monkeypatch.setattr(submit, "preflight", lambda *a, **k: ([], []))
+    (env["market"] / "daily" / "20261021.json").write_text(DAY_1023.replace("2026-10-23", "2026-10-21"), encoding="utf-8")
+    kw = {**env["kw"], "rehearsal": None, "clock_now": lambda: at(10, 21, 19, 45)}
+    daily.produce(at(10, 21, 19, 45), **kw)
+    assert len(backend.posted) == 1 and submit.uploaded("2026-10-22", env["runs"])
+
+
 def test_auto_mode_switches_on_contest_start():
     assert daily.is_rehearsal("2026-10-23", "auto") and not daily.is_rehearsal("2026-10-27", "auto")
     assert daily.is_rehearsal("2026-10-27", "rehearsal") and not daily.is_rehearsal("2026-10-20", "live")
@@ -415,7 +512,8 @@ def test_schedule_file_is_valid():
     assert names[0] == "collect-morning" and "produce-evening" in names
     evening = {j["name"]: j["_at"] for j in jobs}
     assert evening["collect-evening"] < evening["produce-evening"]          # 先抓資料再產出
-    assert evening["collect-morning"] < evening["produce-morning"] < evening["recheck-morning"] < evening["remind"]
+    assert (evening["collect-morning"] < evening["produce-morning"] < evening["recheck-morning"]
+            < evening["upload-morning"] < evening["remind"] < evening["upload-retry"] < evening["escalate"])
     assert all(Path(ROOT / c).exists() for j in jobs for c in j["cmd"] if c.endswith(".py"))
 
 

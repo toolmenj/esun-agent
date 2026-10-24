@@ -49,10 +49,20 @@ jobs:
     grace_minutes: 60
     cmd: [python, tools/daily.py, recheck]
 
+  - name: upload-morning          # 自動上傳（#46）：指定的版本還沒上傳就上傳（晚上產出後已上傳的略過）；失敗推播請人手動上傳
+    at: "07:24"
+    grace_minutes: 60
+    cmd: [python, tools/daily.py, upload]
+
   - name: remind
     at: "07:25"
     grace_minutes: 30
     cmd: [python, tools/daily.py, remind]
+
+  - name: upload-retry
+    at: "08:10"
+    grace_minutes: 30
+    cmd: [python, tools/daily.py, upload]
 
   - name: escalate
     at: "08:40"
