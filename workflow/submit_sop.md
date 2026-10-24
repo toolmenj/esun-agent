@@ -41,8 +41,11 @@
 5. **在執行機留下紀錄**（hash 會檢查上傳的是不是系統指定的檔案）：
 
    ```bash
-   dc exec runner python -m core.dplan.submit <今天日期> --record --note "競技場顯示成功"
+   cd ~/workspaces/esun-agent
+   .venv/bin/python -m core.dplan.submit <今天日期> --record --note "競技場顯示成功"
    ```
+
+   （Docker 部署改用 `dc exec runner python -m core.dplan.submit ...`）
 
    不方便連執行機時，先在 Telegram 回報，當天補記錄即可；08:40 的告警只是提醒，不影響已完成的上傳
 
@@ -51,7 +54,7 @@
 | 狀況 | 處理 |
 |---|---|
 | 訊息是 ⚠️（有警告） | **照樣上傳**。警告內容會寫在訊息裡；不交一樣會被記警告。之後通知負責的人查原因 |
-| 07:25 收到「🚨 今天沒有可上傳的 D-Plan」 | 立刻看執行機 log（`docker logs --tail 100 esun-runner`）。修好程式後讓系統自己重跑：`dc exec runner python tools/scheduler.py --once produce-morning`。**不可手寫或修改 D-Plan** |
+| 07:25 收到「🚨 今天沒有可上傳的 D-Plan」 | 立刻看執行機 log（`bash deploy/status.sh`，完整紀錄在 `data/scheduler/<今天日期>.log`）。修好程式後讓系統自己重跑：`set -a; . ./.env; set +a; TZ=Asia/Taipei .venv/bin/python tools/scheduler.py --once produce-morning`（Docker 部署：`docker logs --tail 100 esun-runner`、`dc exec runner python tools/scheduler.py --once produce-morning`）。**不可手寫或修改 D-Plan** |
 | 上傳被競技場拒絕 | 記下錯誤訊息，通知 Part B（合規）與 Part D；修程式後重跑產出，再上傳新指定的檔案。同一天重繳用同一檔名，以最後一次為準 |
 | 上傳時競技場掛掉 | 08:45 前每 5 分鐘重試；仍失敗截圖留證，在主辦方 Slack 回報 |
 | 收到的檔案日期不是今天 | 不要上傳，通知 Part D |
