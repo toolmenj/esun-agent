@@ -76,10 +76,10 @@ set -a; . ./.env; set +a
 .venv/bin/python -m core.ops.notify --test        # 手機應收到測試訊息
 ```
 
-**7. 回補歷史**（約 1 小時，中斷後重跑會續抓；`nohup` 讓登出 SSH 也不中斷）
+**7. 回補歷史**（從 2024-10-01 起，與研究資料、回測期間一致（#52）；約 3–4 小時，中斷後重跑會續抓；`nohup` 讓登出 SSH 也不中斷）
 
 ```bash
-nohup sh -c '.venv/bin/python -m core.data.collect --start 2026-01-02 && .venv/bin/python -m core.data.collect --only news --start 2026-04-01' > data/backfill.log 2>&1 &
+nohup sh -c '.venv/bin/python -m core.data.collect --start 2024-10-01 && .venv/bin/python -m core.data.collect --only news --start 2026-04-01' > data/backfill.log 2>&1 &
 tail -f data/backfill.log
 ```
 
