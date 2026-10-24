@@ -45,9 +45,9 @@ from core.portfolio.construct import load_params, plan_trades, suppress_rebalanc
 SCHEMA = ROOT / "docs" / "official" / "D-Plan.schema.json"
 RUNS = ROOT / "logs" / "runs"          # 正式執行：開賽後的稽核證據
 DRYRUN = ROOT / "logs" / "dryrun"      # --simulate 歷史空跑：不進版控，不可與正式紀錄混用
-SIM_LEDGER = ROOT / "logs" / "dryrun_state.json"
+SIM_LEDGER = ROOT / "logs" / "dryrun_state.json"   # --simulate 的模擬結算帳本（不進版控）
 _contest = yaml.safe_load((ROOT / "config" / "settings.yaml").read_text(encoding="utf-8"))["contest"]
-CONTEST = (_contest["start_date"], _contest["end_date"])          # 收尾不換股的依據   # --simulate 的模擬結算帳本（不進版控）
+CONTEST = (_contest["start_date"], _contest["end_date"])          # 收尾不換股的依據
 
 
 def now_ts():
@@ -216,7 +216,7 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
                      frozen=settled.zero_trade)
     trade, reasons = tp.trade, tp.reasons
     if suppressed:                                              # D-Plan 要說明為什麼收尾不換股
-        reasons = {t: "endgame" for t in reasons}
+        reasons = {t: r if r == "frozen" else "endgame" for t, r in reasons.items()}   # 零交易日（frozen）維持原因
     write_json(out_dir / "theme.json", tp.theme)
     write_json(out_dir / "active_share.json", {k: v for k, v in tp.active_share.items() if k != "swapped_out"})
     write_json(out_dir / "portfolio.json", {"rebalance_day": rebalance_day, "days_since_rebalance": dsr, "groups": tp.groups,
