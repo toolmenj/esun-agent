@@ -170,3 +170,19 @@ def test_group_cap_trims_lowest_ranked_member():
     assert tp.target.weights["1303"] == pytest.approx(0.15 - tp.target.weights["1301"], abs=1e-6)   # 次低的削到剛好 15%
     assert tp.groups["trimmed"] and tp.groups["after"]["台塑集團"] == pytest.approx(0.15, abs=1e-6)
     assert len(tp.target.weights) == 22 and "1326" not in tp.target.weights                           # 遞補不會再補同集團
+
+
+def test_suppress_rebalance_in_last_days():
+    """初賽剩 ≤ no_rebalance_last_days 個交易日不換目標組合；比賽期間外不適用；日曆用假的。"""
+    from datetime import date, timedelta
+    from core.portfolio.construct import days_remaining, suppress_rebalance
+    contest = ("2026-10-27", "2026-11-27")
+    fake = lambda a, b: [a + timedelta(days=i) for i in range((b - a).days + 1) if (a + timedelta(days=i)).weekday() < 5]
+    assert P.no_rebalance_last_days == 4
+    assert days_remaining("2026-11-24", contest, fake) == 4 and days_remaining("2026-11-17", contest, fake) == 9
+    assert days_remaining("2026-09-01", contest, fake) is None
+    assert suppress_rebalance("2026-11-24", P, contest, fake) and not suppress_rebalance("2026-11-17", P, contest, fake)
+    assert suppress_rebalance("2026-09-01", P, contest, fake) is None
+    h = held({t: 0.04 for t in TECH[:22]})
+    tp = plan_trades(signals(TECH[:40]), h, prices(TECH[:40]), NAV, False, params=P, benchmarks={})
+    assert tp.target is None and all(w > 0 or t not in h for t, w in tp.trade.items())   # 非換股日：不換組合

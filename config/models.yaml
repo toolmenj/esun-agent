@@ -22,6 +22,8 @@ quant:
       sat_n: 12
       sat_w: 0.009
       rebalance_every: 5                     # 每 N 個交易日換股
+      no_rebalance_last_days: 4              # 初賽剩 ≤N 個交易日不再換目標組合（2026-10-24 隊長決定，#13）：均價成交、收盤計價下
+                                             # 最後一次換股（第 21 天）的 5 日預測超額付不起手續費，回測 110 個區間平均 +0.35%（research/results/last_days.md）
       keep_buffer: 13                        # 已持有者在前 22 + buffer 名內就續抱
       band: 0.03                             # 權重偏離 < band 不動
       cash_on_failsafe: 0.0                  # 自主校正判定全部失準時，額外保留的現金比例
