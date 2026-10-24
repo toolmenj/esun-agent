@@ -207,7 +207,7 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
     trade, reasons = tp.trade, tp.reasons
     write_json(out_dir / "theme.json", tp.theme)
     write_json(out_dir / "active_share.json", {k: v for k, v in tp.active_share.items() if k != "swapped_out"})
-    write_json(out_dir / "portfolio.json", {"rebalance_day": rebalance_day, "days_since_rebalance": dsr,
+    write_json(out_dir / "portfolio.json", {"rebalance_day": rebalance_day, "days_since_rebalance": dsr, "groups": tp.groups,
                                             "target": tp.target.weights if tp.target else None,
                                             "trade": trade, "precheck": tp.precheck})
     involved = sorted(set(trade) | set(holdings))
