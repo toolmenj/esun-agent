@@ -217,7 +217,7 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
                      market_of=market_of, trade_targets=trade, rank=signals.return_rank,
                      facts=stock_facts(history, involved), hold_reasons=reasons, event_adjust=signals.event_adjust,
                      market=market_facts(history), calibration=calibration,
-                     theme_note=f"委託後持股中科技類（電子 8 產業）權重占 {tp.theme['after']:.0%}，符合說明書「以科技成長股為主」。",
+                     theme_note=f"委託後持股中科技類（電子 8 產業）占股票部位（不含現金）{tp.theme['after']:.0%}，符合說明書「以科技成長股為主」。",
                      model_version=yaml.safe_load((ROOT / "config" / "models.yaml").read_text(encoding="utf-8"))["llm"]["model"],
                      code_version=code_version(), run_started_at=started)
     ctx.run_completed_at = timestamps[1] if timestamps else now_ts()

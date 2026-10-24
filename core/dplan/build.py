@@ -7,6 +7,7 @@ ID 規則：大寫前綴＋數字，從 1 連續遞增、不跳號、不補零�
 證據鏈預設用固定模板產生（確定性、零 API 成本）；skills/ 的 LLM 版本由呼叫端選用後覆寫對應段落。
 """
 
+import re
 from dataclasses import dataclass, field
 
 from core.contracts import EventAdjustment
@@ -20,6 +21,14 @@ FACT_LABELS = {  # 個股事實：鍵 → (說明, 單位)
     "inst_20_pct": ("近 20 日三大法人淨買超占成交金額", "%"),
     "rev_yoy_3m": ("近三個月月營收年增率平均", "%"),
 }
+DIRECTIONAL = {  # 有方向的因子：鍵 → (支持門檻, 顯示格式)；高於門檻＝支持持有
+    "mom_60_20_pct": (0.0, "{:+.1f}%"),
+    "rev_yoy_3m": (0.0, "{:+.1f}%"),
+    "inst_20_pct": (0.0, "{:+.1f}%"),
+    "turn_ratio": (1.0, "{:.2f} 倍"),
+}
+RISK_OF = {"mom_60_20_pct": "中期趨勢向下，排名可能反轉", "rev_yoy_3m": "基本面成長放緩，高波動可能來自下跌",
+           "inst_20_pct": "法人持續賣超，籌碼面不支撐", "turn_ratio": "成交量萎縮，動能可能不延續"}
 FACTOR_OF = {"mom_60_20_pct": "價格動能", "ret_5_pct": "價格動能", "rv_20_pct": "波動率",
              "turn_ratio": "成交量變化", "inst_20_pct": "法人籌碼", "rev_yoy_3m": "營收動能"}
 
@@ -62,6 +71,11 @@ class _Ids:
     def next(self):
         self.n += 1
         return f"{self.prefix}{self.n}"
+
+
+def _tidy(s: str) -> str:
+    """模板拼接可能出現「。。」「；。」等重複標點：收成一個。"""
+    return re.sub(r"[。；，、]+。", "。", re.sub(r"。{2,}", "。", s))
 
 
 def _pct(x, d=1):
@@ -172,6 +186,51 @@ def build_dplan(ctx: DayContext) -> dict:
         if "turn_ratio" in f: bits.append(f"成交量變化（{f['turn_ratio']:.2f} 倍）")
         return "、".join(bits)
 
+    # 有方向的因子：數值高於門檻＝支持持有（波動率是入選依據、不分正反；近 5 日屬短線雜訊，不計）
+    def stance(t):
+        f = ctx.facts.get(t, {})
+        pro, con = [], []
+        for k, (thr, fmt) in DIRECTIONAL.items():
+            if k in f:
+                (pro if f[k] > thr else con).append(f"{FACTOR_OF[k]} {fmt.format(f[k])}")
+        return pro, con
+
+    # 每個因子在今日涉及標的間的 z 分數，用來挑各檔相對最弱／最強的因子當反方證據
+    zs: dict[str, dict[str, float]] = {}
+    for k in DIRECTIONAL:
+        xs = {t: f[k] for t, f in ctx.facts.items() if k in f}
+        if len(xs) >= 2:
+            mu = sum(xs.values()) / len(xs)
+            sd = (sum((x - mu) ** 2 for x in xs.values()) / len(xs)) ** 0.5
+            for t, x in xs.items():
+                zs.setdefault(t, {})[k] = (x - mu) / sd if sd > 0 else 0.0
+
+    def counter_for_buy(t):
+        f = ctx.facts.get(t, {})
+        neg = {k: z for k, z in (zs.get(t) or {}).items() if f[k] <= DIRECTIONAL[k][0]}
+        if not neg:
+            neg = {k: f[k] - DIRECTIONAL[k][0] for k in DIRECTIONAL if k in f and f[k] <= DIRECTIONAL[k][0]}
+        if neg:                                      # 有負向因子：取 z 分數最低者為主，其餘一併列出
+            k = min(neg, key=neg.get)
+            also = [f"{FACTOR_OF[j]}（{DIRECTIONAL[j][1].format(f[j])}）" for j in sorted(neg, key=neg.get) if j != k]
+            return (f"{FACTOR_OF[k]}偏弱：{FACT_LABELS[k][0]} {DIRECTIONAL[k][1].format(f[k])}，{RISK_OF[k]}" +
+                    (f"；另{'、'.join(also)}亦為負向" if also else ""))
+        parts = [f"日波動 {f['rv_20_pct']:.1f}%"] if "rv_20_pct" in f else []
+        if "ret_5_pct" in f:
+            parts.append(f"近 5 日{'已回檔' if f['ret_5_pct'] < 0 else '已上漲'} {f['ret_5_pct']:+.1f}%")
+        if not parts:
+            return None
+        return (f"方向性因子皆為正，主要風險在波動本身：{'、'.join(parts)}，" +
+                ("回檔可能延續、單日損失較大" if f.get("ret_5_pct", 0) < 0 else "短線漲多後回檔幅度可能放大"))
+
+    def counter_for_sell(t):
+        f = ctx.facts.get(t, {})
+        pos = {k: z for k, z in (zs.get(t) or {}).items() if f[k] > DIRECTIONAL[k][0]}
+        if not pos:
+            return None
+        k = max(pos, key=pos.get)
+        return f"{FACTOR_OF[k]}仍偏強：{FACT_LABELS[k][0]} {DIRECTIONAL[k][1].format(f[k])}，減碼可能錯失後續漲幅"
+
     cal = ctx.calibration or {}
     wtxt = "、".join(f"{k} {round(v * 100)}%" for k, v in (cal.get("weights") or {}).items() if v > 0)
     model_txt = f"機器學習與自主校正綜合排名（今日權重：{wtxt}）" if cal.get("method") == "ml_self_calibrated" else "五因子綜合排名"
@@ -183,17 +242,29 @@ def build_dplan(ctx: DayContext) -> dict:
         premise = [obs_of[t], obs_market] + obs_of.get(f"ev:{t}", [])
         if action in ("BUY", "ADD"):
             ev_txt = f"事件審查：{ev.reason}，目標權重乘以 {ev.multiplier}。" if ev and ev.action == "downweight" else ""
+            pro, con = stance(t)
+            mom = ctx.facts.get(t, {}).get("mom_60_20_pct")
+            if len(pro) > len(con) and (mom is None or mom > 0):     # 「高動能」要價格動能為正且方向性因子過半
+                fit = (f"支持因子：{'、'.join(pro)}" + (f"；反對因子：{'、'.join(con)}" if con else "") +
+                       "。方向性因子過半為正且中期價格動能向上，符合本 ETF 以高波動、高動能成長股為核心的選股原則")
+            else:
+                vol = ctx.facts.get(t, {}).get("rv_20_pct")
+                fit = ((f"反對因子：{'、'.join(con)}" if con else "方向性因子資料不足") +
+                       (f"；支持因子：{'、'.join(pro)}" if pro else "") +
+                       ("。中期價格動能為負" if mom is not None and mom <= 0 and len(pro) > len(con) else "。方向性因子未過半") +
+                       "，入選主因為波動排名" + (f"（日波動 {vol:.1f}%）" if vol is not None else "") +
+                       "，權重依模型排名配置而非動能訊號")
             logic = (f"{t} 依{model_txt}，{rank_txt}，名列持有範圍；五因子事實：{factor_text(t)}。{ev_txt}"
-                     f"符合本 ETF 以高波動、高動能成長股為核心的選股原則，依目標權重 {w:.1%} {'建倉' if action == 'BUY' else '加碼'}。")
-            counter = "近 5 日漲跌" + (f" {ctx.facts[t]['ret_5_pct']:+.1f}%，短線波動可能放大" if "ret_5_pct" in ctx.facts.get(t, {}) else "資料不足")
+                     f"{fit}，依目標權重 {w:.1%} {'建倉' if action == 'BUY' else '加碼'}。")
+            counter = counter_for_buy(t)
         else:
             why = (f"事件審查：{ev.reason}" if ev else
                    f"{rank_txt}，已跌出續抱範圍（前 35 名）" if action == "SELL_ALL" else
                    f"權重偏離目標超過無交易帶或逾單檔上限緩衝，調回 {w:.1%}")
             logic = f"{t} {why}；五因子事實：{factor_text(t)}。依{model_txt}{'出清' if action == 'SELL_ALL' else '減碼'}，資金轉向排名更前的標的。"
-            counter = "中期價格動能仍為正，可能錯失後續漲幅" if ctx.facts.get(t, {}).get("mom_60_20_pct", 0) > 0 else None
+            counter = counter_for_sell(t)
         iid = I.next()
-        inferences.append({"inf_id": iid, "premise_refs": premise[:10], "logic": logic[:1000],
+        inferences.append({"inf_id": iid, "premise_refs": premise[:10], "logic": _tidy(logic)[:1000],
                            "conclusion": f"{t} {action} 至 {w:.1%}"[:300], "counter_evidence": counter})
         did = D.next()
         dec_of[t] = did
@@ -226,8 +297,8 @@ def build_dplan(ctx: DayContext) -> dict:
     if vetoed:              # 排名進入持有範圍、但被事件否決而不買進的標的：讓事件證據有推論承接
         iid = I.next()
         inferences.append({"inf_id": iid, "premise_refs": [o for t in vetoed for o in obs_of.get(f"ev:{t}", [])][:10],
-                           "logic": "；".join(f"{t} 事件審查：{ctx.event_adjust[t].reason}" for t in vetoed)[:900] +
-                                    "。依本 ETF 風控規則，屬否決類事件者不納入投資組合。",
+                           "logic": _tidy("；".join(f"{t} 事件審查：{ctx.event_adjust[t].reason}" for t in vetoed)[:900] +
+                                          "。依本 ETF 風控規則，屬否決類事件者不納入投資組合。"),
                            "conclusion": f"{'、'.join(vetoed)} 事件否決，不買進"[:300], "counter_evidence": None})
 
     if not inferences:      # schema 要求 inferences ≥ 1（例如首日全現金且無交易時）
@@ -245,7 +316,7 @@ def build_dplan(ctx: DayContext) -> dict:
         cal_line = f"Agent 自主校正：{mode}（{wtxt}）。"
     market_view = {
         "basis_refs": [obs_market],
-        "logic": (f"150 檔等權近 20 日 {m.get('ew_ret_20_pct', 0):+.1f}%、前日 {m.get('ew_chg_pct', 0):+.2f}%，研判市場 {regime}。{cal_line}"
+        "logic": _tidy(f"150 檔等權近 20 日 {m.get('ew_ret_20_pct', 0):+.1f}%、前日 {m.get('ew_chg_pct', 0):+.2f}%，研判市場 {regime}。{cal_line}"
                   f"本 ETF 主動承擔較高波動以追求淨值成長，今日委託淨{'買' if net >= 0 else '賣'}約 {abs(net) / nav:.1%} 淨值，"
                   f"預估委託後現金 {est_cash:.1%}。{ctx.theme_note}")[:1000],
         "regime": regime, "stance": stance,

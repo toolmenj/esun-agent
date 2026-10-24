@@ -88,3 +88,31 @@ def test_zero_trade_day_holds_everything(tmp_path):
     assert {n["ticker"] for n in plan["no_trade_decisions"]} == set(holdings)
     assert plan["market_view"]["posture"]["net_exposure_intent"] == "hold"
     assert all("未取得主辦方" in n["reason"] for n in plan["no_trade_decisions"])
+
+
+def test_reasoning_follows_factor_direction(tmp_path):
+    """#56：方向性因子多數為負時不得寫「符合高動能」；反方證據取該檔最弱的因子，不能整批同一句模板。"""
+    import re
+    targets = {t: (0.085 if i < 10 else 0.009) for i, t in enumerate(TICKERS[:22])}
+    c = ctx({}, targets)
+    for i, t in enumerate(TICKERS):
+        c.facts[t] = {"mom_60_20_pct": (-1) ** i * (3 + i), "ret_5_pct": 2.0 - i * 0.3, "rv_20_pct": 3.0 + i * 0.1,
+                      "turn_ratio": 0.8 + (i % 4) * 0.15, "inst_20_pct": (-1) ** (i // 2) * (1 + i % 5),
+                      "rev_yoy_3m": 20.0 - i * 2}
+    weak = TICKERS[21]
+    c.facts[weak] = {"mom_60_20_pct": -8.3, "rv_20_pct": 4.0, "turn_ratio": 0.7, "inst_20_pct": -8.1, "rev_yoy_3m": -4.2}
+    plan = check(c, tmp_path)
+    inf = {i["conclusion"].split()[0]: i for i in plan["inferences"] if " BUY " in i["conclusion"]}
+    assert "高動能成長股" not in inf[weak]["logic"] and "波動排名" in inf[weak]["logic"]
+    for t, i in inf.items():
+        pos = sum(c.facts[t][k] > thr for k, thr in (("mom_60_20_pct", 0), ("rev_yoy_3m", 0), ("inst_20_pct", 0),
+                                                       ("turn_ratio", 1)))
+        if "符合本 ETF" in i["logic"]:
+            assert pos >= 3 and c.facts[t]["mom_60_20_pct"] > 0, (t, i["logic"])
+    counters = [i["counter_evidence"] for i in inf.values()]
+    shapes = {re.sub(r"[-+]?\d+(\.\d+)?", "#", x) for x in counters}
+    assert len(shapes) >= 4, shapes
+    from collections import Counter
+    assert max(Counter(re.sub(r"[-+]?\d+(\.\d+)?", "#", x) for x in counters).values()) <= len(counters) // 2
+    assert not any("近 5 日漲跌" in x for x in counters)
+    assert all("。。" not in i["logic"] for i in plan["inferences"])
