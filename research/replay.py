@@ -54,9 +54,10 @@ def targets(rank: pd.Series, held=(), buffer: int = 0) -> dict[str, tuple[str, f
     return out
 
 
-def run(start=None, end=None, data_from=None, buffer=0, every=1, band=BAND, band_on_rebalance_only=False, params=None, scores=None, invest_scale=None, data_dir=None):
+def run(start=None, end=None, data_from=None, buffer=0, every=1, band=BAND, band_on_rebalance_only=False, params=None, scores=None, invest_scale=None, data_dir=None, adjust_targets=None):
     """scores：{date: Series(ticker → 分數)}，給了就用它選股（例如機器學習預測），不用五因子綜合分數。
-    data_dir：研究資料夾（預設 data/research；空頭壓力測試用 data/research_2022）。"""
+    data_dir：研究資料夾（預設 data/research；空頭壓力測試用 data/research_2022）。
+    adjust_targets：換股日選好目標後的鉤子 f(date, pending, rank) → pending，例如集團上限（research/decisions_1024.py）。"""
     kw = {"data": data_dir} if data_dir else {}
     snaps = [s for s in load_snapshots(**kw) if not data_from or s.date >= data_from]   # 資料須連續，不可跨斷層
     revenue = load_revenue(**kw)
@@ -134,6 +135,8 @@ def run(start=None, end=None, data_from=None, buffer=0, every=1, band=BAND, band
                 rank = (sc.rank(method="average") - 1) / (len(sc) - 1)
                 if (i - first) % every == 0 or pending is None:
                     pending = targets(rank, set(shares), buffer)
+                    if adjust_targets is not None:
+                        pending = adjust_targets(d, pending, rank)
                     k = (invest_scale or {}).get(d, 1.0)          # 例：模型全部失準時降低持股比重
                     if k != 1.0:
                         pending = {t: (role, w * k) for t, (role, w) in pending.items()}
