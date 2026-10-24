@@ -320,7 +320,8 @@ def recheck(now: datetime, *, rehearsal=None, use_git=True, cal_root=None, runs=
 
 def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=None, log=print) -> int:
     """自動上傳（#46）：指定的版本還沒上傳過、且在繳交窗口內就上傳；失敗推播檔案請人手動上傳。
-    只在模式與目標日相符時上傳（開賽前的演練傳到封測、開賽後的正式傳到正式），強制演練不上傳。"""
+    只有正式模式上傳。演練不上傳：平台的演練窗口只收開賽首日（10/27）的檔案，
+    演練產出的 10/26 等日期上傳必被拒，失敗推播會叫人手動上傳一個不該傳的檔案。"""
     if target is None:
         d = target_date(now, cal_root)
         if d is None:
@@ -329,8 +330,8 @@ def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=No
     t = target
     if rehearsal is None:
         rehearsal = is_rehearsal(t, "auto")
-    if rehearsal != is_rehearsal(t, "auto"):
-        log(f"{t} 是{'強制演練' if rehearsal else '開賽前的正式模式'}，不自動上傳")
+    if rehearsal or is_rehearsal(t, "auto"):
+        log(f"{t} 是演練，不自動上傳（平台只收正式交易日的檔案）")
         return 0
     ptr = submit.ready(t, runs)
     if ptr is None or submit.uploaded(t, runs):
@@ -358,16 +359,21 @@ def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=No
     return 1 if flagged else 0
 
 
-def remind(now: datetime, runs=RUNS, cal_root=None, log=print) -> int:
+def remind(now: datetime, runs=RUNS, cal_root=None, log=print, rehearsal=False) -> int:
     kw = {} if cal_root is None else {"root": cal_root}
     t = now.date().isoformat()
     if not calendar.is_trading_day(now.date(), **kw):
         return 0
     ptr = submit.ready(t, runs)
     if ptr is None:
-        notify.send(f"🚨 今天 {t} 沒有可上傳的 D-Plan，08:55 截止：請立即檢查執行機（logs、data/collect.log）")
+        notify.send(("［演練］" if rehearsal else "") + f"🚨 今天 {t} 沒有可上傳的 D-Plan，08:55 截止：請立即檢查執行機（logs、data/collect.log）")
         return 2
     if submit.uploaded(t, runs):
+        return 0
+    if rehearsal:                         # 演練：只確認產出正常，不叫人上傳
+        text = f"［演練］今天 {t} 的 D-Plan 已產出（{ptr['file']}），演練不需上傳"
+        notify.send(text)
+        log(text)
         return 0
     text = f"今天 {t} 請在 {ptr['upload_slot']} 上傳這個檔案（截止 08:55），上傳後執行 python -m core.dplan.submit {t} --record"
     notify.send(text, Path(runs) / t / ptr["file"])
@@ -375,10 +381,13 @@ def remind(now: datetime, runs=RUNS, cal_root=None, log=print) -> int:
     return 0
 
 
-def escalate(now: datetime, runs=RUNS, cal_root=None, log=print) -> int:
+def escalate(now: datetime, runs=RUNS, cal_root=None, log=print, rehearsal=False) -> int:
     kw = {} if cal_root is None else {"root": cal_root}
     t = now.date().isoformat()
     if not calendar.is_trading_day(now.date(), **kw) or submit.uploaded(t, runs):
+        return 0
+    if rehearsal:                         # 演練不上傳，沒有上傳紀錄是正常的
+        log(f"［演練］{t} 不上傳，不告警")
         return 0
     msg = f"🚨 {t} 指定的版本還沒有上傳紀錄，08:55 截止。已上傳請執行 python -m core.dplan.submit {t} --record"
     notify.send(msg)
@@ -430,10 +439,11 @@ def main(argv=None):
             return recheck(now, rehearsal=rehearsal, use_git=not args.no_git)
         if args.step == "heartbeat":
             return heartbeat(now, mode=mode)
-        runs = REHEARSAL if is_rehearsal(now.date().isoformat(), mode) else RUNS
+        reh = is_rehearsal(now.date().isoformat(), mode)
+        runs = REHEARSAL if reh else RUNS
         if args.step == "upload":
             return upload(now, runs, rehearsal=rehearsal)
-        return (remind if args.step == "remind" else escalate)(now, runs)
+        return (remind if args.step == "remind" else escalate)(now, runs, rehearsal=reh)
     except Stop as exc:
         if exc.code:
             notify.send(("［演練］" if mode == "rehearsal" else "") + f"🚨 {exc}")
