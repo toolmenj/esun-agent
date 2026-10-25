@@ -1,0 +1,44 @@
+{
+ "trade_date": "2026-10-27",
+ "as_of": "2026-10-22",
+ "submittable": true,
+ "rebalance_day": true,
+ "decisions": 22,
+ "orders": 22,
+ "no_trade": 0,
+ "findings": [],
+ "calibration": {
+  "method": "ml_self_calibrated",
+  "mode": "failsafe",
+  "weights": {
+   "純高波動": 1.0
+  }
+ },
+ "active_share": {
+  "min": 0.5816,
+  "worst_etf": "00984A",
+  "swaps": [],
+  "error": null
+ },
+ "tech_share": 0.8389,
+ "ledger": "initial",
+ "alerts": [
+  "沒有可用的資料包，當天零交易：沒有 2026-10-27 的資料包：請到後台「文件繳交」頁下載，轉傳給 Telegram bot",
+  "依據日 2026-10-22 不是預期的 2026-10-23（交易所臨時休市？）"
+ ],
+ "dplan_path": "/home/jetson/workspaces/esun-agent/logs/runs/2026-10-27/versions/0720/D-Plan_TEAM_11105_2026-10-27.json",
+ "snapshot_hash": "sha256:27c73c7057489dc3d7072bd2ef102c409e809c11260a4adf01cbb26d1f2fe841",
+ "code_version": "git:0fa5890",
+ "run_started_at": "2026-10-26T07:20:21+08:00",
+ "run_completed_at": "2026-10-26T07:21:27+08:00",
+ "news": 139,
+ "news_until": null,
+ "event_adjust": {
+  "6223": "veto",
+  "8358": "veto"
+ },
+ "use_llm": true,
+ "benchmarks_day": "2026-10-26",
+ "version": "0720",
+ "rehearsal": false
+}

@@ -1,0 +1,15 @@
+{
+ "trade_date": "2026-10-27",
+ "as_of": "2026-10-22",
+ "prev_ledger": null,
+ "source": "initial",
+ "error": "沒有 2026-10-27 的資料包：請到後台「文件繳交」頁下載，轉傳給 Telegram bot",
+ "cash_source": "initial",
+ "holdings": {},
+ "cash": 1000000000.0,
+ "nav_prev_close": 1000000000.0,
+ "days_since_rebalance": null,
+ "alerts": [
+  "沒有可用的資料包，當天零交易：沒有 2026-10-27 的資料包：請到後台「文件繳交」頁下載，轉傳給 Telegram bot"
+ ]
+}
