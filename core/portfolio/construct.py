@@ -29,6 +29,7 @@ class Params:
     sat_n: int
     sat_w: float
     rebalance_every: int
+    no_rebalance_last_days: int           # 初賽剩 ≤N 個交易日不換目標組合（0＝不用）
     keep_buffer: int
     band: float
     cash_on_failsafe: float
@@ -63,7 +64,8 @@ def load_params() -> Params:
     comp = _yaml("rules/compliance.yaml")
     risk = _yaml("rules/risk_limits.yaml")
     return Params(core_n=pf["core_n"], core_w=pf["core_w"], sat_n=pf["sat_n"], sat_w=pf["sat_w"],
-                  rebalance_every=pf["rebalance_every"], keep_buffer=pf["keep_buffer"], band=pf["band"],
+                  rebalance_every=pf["rebalance_every"], no_rebalance_last_days=int(pf.get("no_rebalance_last_days", 0)),
+                  keep_buffer=pf["keep_buffer"], band=pf["band"],
                   cash_on_failsafe=pf.get("cash_on_failsafe", 0.0), first_day_cash=pf.get("first_day_cash", 0.0),
                   trim_at=risk["rebalance"]["tier1_forced_trim"]["trigger_weight"],
                   group_cap=risk.get("group_cap", {}).get("max_weight", 1.0),
@@ -98,6 +100,28 @@ def target_weights(signals: SignalSet, holdings: dict[str, int], params: Params,
             why[t] += f"；事件降權 ×{adj.multiplier}"
         weights[t] = min(w, params.cap(t))
     return TargetWeights(date=signals.date, weights=weights, rationale=why)
+
+
+def days_remaining(trade_date: str, contest: tuple[str, str], trading_days=None) -> int | None:
+    """初賽期間內，含 trade_date 到最後一個交易日還有幾個交易日（TWSE 休市表）；不在比賽期間回 None。"""
+    start, end = contest
+    if not (start <= trade_date <= end):
+        return None
+    from datetime import date
+    if trading_days is None:
+        from core.data import calendar
+        trading_days = calendar.trading_days
+    return len(trading_days(date.fromisoformat(trade_date), date.fromisoformat(end)))
+
+
+def suppress_rebalance(trade_date: str, params: Params, contest: tuple[str, str], trading_days=None) -> str | None:
+    """收尾不換股（no_rebalance_last_days）：要關閉換股時回傳原因，否則 None。"""
+    if params.no_rebalance_last_days <= 0:
+        return None
+    left = days_remaining(trade_date, contest, trading_days)
+    if left is not None and left <= params.no_rebalance_last_days:
+        return f"初賽剩 {left} 個交易日（≤ {params.no_rebalance_last_days}），不再換目標組合"
+    return None
 
 
 def lot_ok(ticker: str, weight: float, prev_close: dict[str, float], nav: float) -> bool:

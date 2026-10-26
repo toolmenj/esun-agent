@@ -40,12 +40,14 @@ from core.models.ml_rank import snapshot_panels  # noqa: E402
 from core.models.event_veto import load_rules  # noqa: E402
 from core.models.signals import build_signals  # noqa: E402
 from core.portfolio import active_share as AS  # noqa: E402
-from core.portfolio.construct import load_params, plan_trades  # noqa: E402
+from core.portfolio.construct import load_params, plan_trades, suppress_rebalance  # noqa: E402
 
 SCHEMA = ROOT / "docs" / "official" / "D-Plan.schema.json"
 RUNS = ROOT / "logs" / "runs"          # 正式執行：開賽後的稽核證據
 DRYRUN = ROOT / "logs" / "dryrun"      # --simulate 歷史空跑：不進版控，不可與正式紀錄混用
 SIM_LEDGER = ROOT / "logs" / "dryrun_state.json"   # --simulate 的模擬結算帳本（不進版控）
+_contest = yaml.safe_load((ROOT / "config" / "settings.yaml").read_text(encoding="utf-8"))["contest"]
+CONTEST = (_contest["start_date"], _contest["end_date"])          # 收尾不換股的依據
 
 
 def now_ts():
@@ -195,6 +197,14 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
     params = load_params()
     dsr = settled.days_since_rebalance
     rebalance_day = dsr is None or dsr + 1 >= params.rebalance_every
+    suppressed = None
+    if holdings and rebalance_day:                              # 收尾不換股（config/models.yaml no_rebalance_last_days）
+        try:
+            suppressed = suppress_rebalance(trade_date, params, CONTEST)
+        except Exception as exc:                                # noqa: BLE001  日曆取不到：照常換股並告警
+            llm_alerts.append(f"交易日曆取不到，收尾不換股規則未套用：{exc}")
+        if suppressed:
+            rebalance_day = False
     bench_day = clock.today().isoformat()
     if benchmarks is None and not simulate:
         try:                                                    # 明確指定日期抓取，封存時才知道用的是哪一份快取
@@ -205,9 +215,12 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
                      failsafe=calibration.get("mode") == "failsafe", params=params, benchmarks=benchmarks,
                      frozen=settled.zero_trade)
     trade, reasons = tp.trade, tp.reasons
+    if suppressed:                                              # D-Plan 要說明為什麼收尾不換股
+        reasons = {t: r if r == "frozen" else "endgame" for t, r in reasons.items()}   # 零交易日（frozen）維持原因
     write_json(out_dir / "theme.json", tp.theme)
     write_json(out_dir / "active_share.json", {k: v for k, v in tp.active_share.items() if k != "swapped_out"})
     write_json(out_dir / "portfolio.json", {"rebalance_day": rebalance_day, "days_since_rebalance": dsr, "groups": tp.groups,
+                                            "rebalance_suppressed": suppressed,
                                             "target": tp.target.weights if tp.target else None,
                                             "trade": trade, "precheck": tp.precheck})
     involved = sorted(set(trade) | set(holdings))
