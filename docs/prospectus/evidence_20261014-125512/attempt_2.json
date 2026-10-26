@@ -1,0 +1,81 @@
+{
+  "request": {
+    "system": "你是一檔台股主動型 ETF 的 AI Agent 基金經理人，現在要撰寫「ETF 投資策略說明文件」。\n\n主辦單位會用這份文件檢核你在初賽 24 個交易日的每一筆交易，是否與文件宣告的投資主題、\n投資理念及選股因子具有合理關聯；長期偏離會被要求改善，未改善者取消資格。\n因此文件必須忠實反映使用者提供的策略規格：不可宣告規格裡沒有的因子、不可承諾規格做不到的事，\n也不要寫得過窄而綁死日後依規格可以做的操作。\n\n文風是正式的公開說明書：具體、可檢驗，不誇大報酬、不保證獲利。",
+    "messages": [
+      {
+        "role": "user",
+        "content": "請依下列策略規格撰寫說明文件的三個欄位。\n\n<策略規格>\n# ETF 投資策略說明文件的主題規格 — 「我方 mandate」，不是官方規則\n#\n# 公開說明書必須由 Agent 產製（辦法五(三)），人不寫文案；人只決定這份結構化規格，\n# 由 tools/gen_prospectus.py 交給 LLM 寫成官方三欄位（名稱／主題／理念）。\n#\n# 這份是 24 天的憲法：初賽期間每份 D-Plan 都要與它宣告的主題、理念、選股因子\n# 具有合理關聯性（att_3 末段），長期偏離會被要求限期改善、否則取消資格。\n# 寫進這裡的因子，之後 core/features/ 與 core/models/ 都必須真的用到。\n#\n# 2026-10-25 隨其他參數凍結；開賽後不得修改（說明書已繳交）。\n\ntheme_type: factor                          # 官方附錄三類之一：industry / factor / dividend_value\ntheme_direction: 高動能成長                 # 追逐營收與股價動能最強的成長股\n\n# 產業錨點：撰寫指南自我檢查#5 以「主題產業占比」檢核一致性，純因子主題沒有產業可量，\n# 所以加一個軟錨點讓占比可量測，但不限產業（生技、航運等動能股仍可持有）。\n# sectors 用證交所產業別，之後監控「科技占比」以此為準。\nindustry_anchor:\n  statement: 以科技成長股為主，不限產業\n  sectors: [半導體業, 電子零組件業, 電腦及週邊設備業, 通信網路業, 光電業, 電子通路業, 資訊服務業, 其他電子業]\n  keywords: [科技]                         # 主題或理念必須出現其一，錨點才真的寫進說明書\n\nobjective: >\n  追求初賽期間投資組合淨值的最大化成長。主動承擔較高波動以換取上檔空間，\n  風險以法規硬約束與部位結構控管，而非以降低波動為目標。\n\n# 宣告的選股因子。category 對應官方附錄（att_3）的類別名稱。\n# keywords：投資理念文字中必須至少出現其中一個詞，作為「理念有提到這個因子」的程式判定。\nfactors:\n  - name: 價格動能\n    category: 動能 / 技術面\n    role: 主要排序因子：中期報酬趨勢（避開短期過熱），偏好股價動能最強的個股\n    keywords: [價格動能, 股價動能]\n  - name: 營收動能\n    category: 基本面\n    role: 主要排序因子：近三個月月營收年增率，確認動能有基本面支撐\n    keywords: [營收]\n  - name: 波動率\n    category: 動能 / 技術面\n    role: 偏好高波動個股以擴大上檔空間，同時作為部位大小的依據\n    keywords: [波動]\n  - name: 成交量變化\n    category: 動能 / 技術面\n    role: 量能放大確認趨勢有效性，並排除流動性不足的標的\n    keywords: [成交量, 量能]\n  - name: 法人籌碼\n    category: 籌碼\n    role: 三大法人買賣超作為動能延續性的輔助訊號\n    keywords: [法人, 籌碼]\n\n# 決策機制：高波動名單內機器學習排序 + Agent 自主校正，LLM 讀事件後可否決或降權\n# 實作：core/models/strategy.py；依據：research/README.md（2024/10–2026/10 滾動回測）\ndecision_mechanism:\n  quant: >\n    每日先篩選波動度最高的 50 檔標的，再以機器學習模型綜合上述五項因子預測短期報酬並排序；\n    模型每週以最新資料重新訓練\n  self_calibration: >\n    AI Agent 同時追蹤多個預測模型的近期實際表現，依實績自動調整各模型權重，\n    全部模型近期皆失準時，自動退回以波動度選股的預設規則，全程無需人工介入\n  llm: AI Agent 讀取公司重大訊息、月營收公告等公開資訊，對量化候選股進行否決或降權，並產出完整證據鏈\n  # 只點名一定做得到的兩項；新聞抓取（core/data/news.py）完成後屬於「等公開資訊」，不需改說明書\n  category: 事件 / 資訊\n\n# 投資組合結構：只寫原則，不寫檔數與現金數字。\n# 具體參數在 rules/risk_limits.yaml，寫進說明書就成了 24 天的承諾、之後不能調。\nportfolio_structure: >\n  集中配置於動能最強的少數核心持股，搭配衛星持股，總持股維持 20 至 30 檔；\n  現金部位於法規範圍內依市況調整。\n</策略規格>\n\n<投資範圍>\n初賽標的限 150 檔台股：2026 年 7 月底上市市值前 100 大及上櫃市值前 50 大個股，僅限現股整股交易。\n法規限制：持股 20 至 30 檔，單一個股不超過淨值 10%（台積電 25%），現金部位低於淨值 25%。\n</投資範圍>\n\n<欄位要求>\n1. name（ETF 名稱）：開頭必須是「主動」二字；20 字以內；只能使用中文或英文字母，不得有數字或標點符號。\n2. theme（投資主題）：一句話說明主要投資方向或核心策略，50 字以內。\n3. philosophy（投資理念）：100 至 300 字（不計空白），說明為何選擇此主題、主要投資邏輯，\n   以及希望追求的投資目標。必須明確提到每一個宣告的選股因子（價格動能、營收動能、波動率、成交量變化、法人籌碼），\n   並說明 AI Agent 的決策機制。\n4. theme 或 philosophy 必須寫出產業錨點「以科技成長股為主，不限產業」。\n</欄位要求>"
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "text": "{\"name\":\"主動科技高動能成長\",\"theme\":\"鎖定價格與營收動能最強的高波動成長股，以科技成長股為主，不限產業\",\"philosophy\":\"本基金認為，台股在資訊揭露快速、資金輪動劇烈的環境下，股價動能往往領先基本面反映產業趨勢，而具營收實質成長支撐的強勢股較能延續趨勢，因此選擇高動能成長作為投資主題，並以科技成長股為主，不限產業，生技、航運等具動能的個股亦在選股範圍內。選股上，本基金每日先篩選波動率最高的五十檔標的，再由機器學習模型綜合五項因子預測短期報酬並排序：價格動能衡量中期報酬趨勢並避開短期過熱，營收動能以近三個月月營收年增率確認動能具基本面支撐，波動率用於擴大上檔空間並決定部位大小，成交量變化以量能放大確認趨勢有效性並排除流動性不足標的，三大法人籌碼買賣超則作為動能延續性的輔助訊號；模型每週以最新資料重新訓練。AI Agent 另追蹤多個模型的近期實績自動調整權重，全部失準時退回以波動度選股的預設規則，並讀取重大訊息與月營收等公開資訊對候選股否決或降權，全程產出證據鏈。組合集中於動能最強的核心持股並搭配衛星持股，總持股二十至三十檔，現金於法規範圍內依市況調整。本基金主動承擔較高波動以追求淨值成長，風險以法規約束與部位結構控管，不以降低波動為目標，亦不保證獲利。\"}",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": "以下檢查未通過，請修正後重新輸出完整三個欄位：\n- philosophy 必須介於 100 至 300 字（目前 471 字）"
+      }
+    ]
+  },
+  "response": {
+    "id": "msg_011Cg1XvTzHGo4BYquSZYj2g",
+    "container": null,
+    "content": [
+      {
+        "signature": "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",
+        "thinking": "",
+        "type": "thinking"
+      },
+      {
+        "text": "{\"name\":\"主動科技高動能成長\",\"theme\":\"鎖定價格與營收動能最強的高波動成長股，以科技成長股為主，不限產業\",\"philosophy\":\"台股資金輪動快速，股價動能常領先基本面，具營收成長支撐者較易延續，故以高動能成長為主題，以科技成長股為主，不限產業。每日先篩選波動率最高的五十檔，再由機器學習模型綜合五項因子排序：價格動能取中期趨勢並避開過熱，營收動能以近三個月月營收年增率確認基本面，波動率擴大上檔空間並決定部位大小，成交量變化確認量能與流動性，法人籌碼輔助判斷動能延續；模型每週重新訓練。AI Agent 依各模型近期實績自動調整權重，全部失準時退回波動度選股預設規則，並讀取重大訊息與月營收等公開資訊否決或降權，產出完整證據鏈。組合集中於核心持股並搭配衛星持股，主動承擔較高波動追求淨值成長，不保證獲利。\"}",
+        "type": "text"
+      }
+    ],
+    "diagnostics": null,
+    "model": "claude-opus-5",
+    "role": "assistant",
+    "stop_details": null,
+    "stop_reason": "end_turn",
+    "stop_sequence": null,
+    "type": "message",
+    "usage": {
+      "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+      },
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0,
+      "inference_geo": "global",
+      "input_tokens": 3215,
+      "iterations": [
+        {
+          "cache_creation": {
+            "ephemeral_1h_input_tokens": 0,
+            "ephemeral_5m_input_tokens": 0
+          },
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "input_tokens": 3215,
+          "model": null,
+          "output_tokens": 2612,
+          "type": "message"
+        }
+      ],
+      "output_tokens": 2612,
+      "output_tokens_details": {
+        "thinking_tokens": 2238
+      },
+      "service_tier": "standard"
+    }
+  },
+  "fields": {
+    "name": "主動科技高動能成長",
+    "theme": "鎖定價格與營收動能最強的高波動成長股，以科技成長股為主，不限產業",
+    "philosophy": "台股資金輪動快速，股價動能常領先基本面，具營收成長支撐者較易延續，故以高動能成長為主題，以科技成長股為主，不限產業。每日先篩選波動率最高的五十檔，再由機器學習模型綜合五項因子排序：價格動能取中期趨勢並避開過熱，營收動能以近三個月月營收年增率確認基本面，波動率擴大上檔空間並決定部位大小，成交量變化確認量能與流動性，法人籌碼輔助判斷動能延續；模型每週重新訓練。AI Agent 依各模型近期實績自動調整權重，全部失準時退回波動度選股預設規則，並讀取重大訊息與月營收等公開資訊否決或降權，產出完整證據鏈。組合集中於核心持股並搭配衛星持股，主動承擔較高波動追求淨值成長，不保證獲利。"
+  },
+  "errors": []
+}
