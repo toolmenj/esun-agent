@@ -190,6 +190,10 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
         log(f"{now:%m/%d %H:%M} 明天不是交易日（或繳交窗口尚未開始），不產出")
         return 0
     t = target.isoformat()
+    opened = submit.window(t)[0]
+    if not date_override and now < opened:    # 休市日早上的補跑不提前做明天：會讓當晚 19:45 的正式產出被略過
+        log(f"{t} 的繳交窗口 {opened:%m/%d %H:%M} 才開始，不提前產出")
+        return 0
     if rehearsal is None:
         rehearsal = is_rehearsal(t, "auto")
     runs = Path(runs or (REHEARSAL if rehearsal else RUNS))

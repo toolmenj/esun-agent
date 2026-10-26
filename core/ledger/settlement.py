@@ -76,10 +76,10 @@ class LiveLedger:
         try:
             api = self.fetch(trade_date, snap.date)
         except DataPackError as exc:
-            alerts.append(f"沒有可用的資料包，當天零交易：{exc}")
-            if prev is None:                                  # 開賽首日之前沒有任何委託：全現金是確定的
+            if prev is None:                                  # 開賽首日之前沒有任何委託：全現金是確定的，照常交易
                 holdings, cash, source = {}, self.initial_cash, "initial"
             else:
+                alerts.append(f"沒有可用的資料包，當天零交易：{exc}")
                 orders = []
                 plan = next(prev_dir.glob("D-Plan_*.json"), None)
                 if plan:

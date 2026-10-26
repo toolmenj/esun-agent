@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack
-from datetime import date, datetime, time as dtime
+from datetime import date, datetime, time as dtime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from core.data import calendar  # noqa: E402
 from core.dplan import submit  # noqa: E402
 from core.ledger.datapack import DataPackError  # noqa: E402
-from core.ledger.settlement import LiveLedger  # noqa: E402
+from core.ledger.settlement import INITIAL_CASH, LiveLedger  # noqa: E402
 from core.ops import clock, notify  # noqa: E402
 from core.store.snapshot import load_snapshots  # noqa: E402
 
@@ -101,6 +101,11 @@ def run_scenario(sc: dict, target: str, snaps, work: Path) -> dict:
 
     out, runs = work / sc["id"] / "out", work / sc["id"] / "runs"
     down = {"holdings", "moneydj", "llm", "news"} if sc["id"] == "offline" else {sc["id"]}
+    if "holdings" in down:                    # 演練開賽第二天：首日照基準版本下單，今天沒有資料包（首日全現金不需要資料包）
+        prev = runs / (date.fromisoformat(target) - timedelta(days=1)).isoformat()
+        prev.mkdir(parents=True, exist_ok=True)
+        (prev / "ledger.json").write_text(json.dumps({"holdings": {}, "cash": INITIAL_CASH}), encoding="utf-8")
+        shutil.copy(next((work / "baseline" / "out").glob("D-Plan_*.json")), prev)
     kw = dict(ledger=LiveLedger(runs, fetch=pack_missing if "holdings" in down else pack_ok),
               llm_client=LLM(TimeoutError("Request timed out（演練）") if "llm" in down else None))
     if "moneydj" in down:

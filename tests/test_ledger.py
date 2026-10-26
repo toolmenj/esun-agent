@@ -104,6 +104,7 @@ def test_live_without_datapack_before_any_run_is_all_cash(tmp_path):
     out.mkdir()
     s = LiveLedger(tmp_path, fetch=broken, initial_cash=1e9).load("2026-10-26", snap("2026-10-23", {}), out)
     assert s.holdings == {} and s.cash == 1e9 and s.record["source"] == "initial"
+    assert s.alerts == []                                                   # 首日照常交易，不能告警「當天零交易」
 
 
 def test_days_since_rebalance_counts_runs(tmp_path):

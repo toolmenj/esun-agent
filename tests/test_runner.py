@@ -188,6 +188,14 @@ def test_produce_promotes_one_version(env):
     assert env["calls"] == ["2026-10-27"]
 
 
+def test_holiday_morning_does_not_produce_tomorrow(env):
+    (env["market"] / "daily" / "20261023.json").write_text(DAY_1023, encoding="utf-8")
+    assert daily.produce(at(10, 26, 7, 20), **env["kw"]) == 0               # 10/26 休市早上：10/27 的窗口 19:30 才開
+    assert env["calls"] == [] and not (env["runs"] / "2026-10-27").exists()
+    assert daily.produce(at(10, 26, 19, 45), **env["kw"]) == 0              # 晚上照常產出
+    assert env["calls"] == ["2026-10-27"]
+
+
 def test_produce_uses_llm_by_default(env, monkeypatch):
     (env["market"] / "daily" / "20261023.json").write_text(DAY_1023, encoding="utf-8")
     monkeypatch.delenv("RUNNER_LLM", raising=False)
