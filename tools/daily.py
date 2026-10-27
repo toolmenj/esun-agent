@@ -7,6 +7,8 @@
     python tools/daily.py remind                  # 07:25：今天要上傳哪個檔案（再傳一次檔案）
     python tools/daily.py escalate                # 08:40：今天還沒有上傳紀錄就緊急告警
     python tools/daily.py heartbeat               # 12:00：報平安（沒收到就代表執行機掛了）
+    python tools/daily.py record --date <日期>    # 人工上傳後留紀錄並 push（外部探針看得到）
+    python tools/daily.py probe                   # 外部探針（GitHub Actions 交易日 08:30）：main 上沒有今天的上傳紀錄就推播
 
 設計（workflow/daily.yaml、fallback.yaml）：
 - 目標交易日：現在早於今天 08:55 且今天是交易日 → 今天（補跑）；否則明天是交易日 → 明天；否則不產出。
@@ -97,7 +99,8 @@ def git_preflight(pull=True):
     branch = git("branch", "--show-current")
     if branch != "main":
         raise Stop(f"執行機不在 main（目前 {branch}）：正式 D-Plan 只能用 main 產出")
-    dirty = git("status", "--porcelain", "--untracked-files=no")
+    # logs/runs 是紀錄不是程式（上傳紀錄在 commit 後才追加），不影響 code_version，不擋產出
+    dirty = git("status", "--porcelain", "--untracked-files=no", "--", ".", ":(exclude)logs/runs")
     if dirty:
         raise Stop(f"執行機工作目錄有未提交的改動，code_version 會對不上，停止產出：\n{dirty[:300]}")
     if pull:
@@ -276,7 +279,7 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
             + (f"\n紀錄 push 失敗（不影響上傳）：{push_err}" if push_err else ""))
     notify.send(text, day / ptr["file"])
     log(text)
-    up = upload(now, runs, target=t, rehearsal=rehearsal, log=log)
+    up = upload(now, runs, target=t, rehearsal=rehearsal, log=log, use_git=use_git)
     return max(1 if warns or push_err else 0, up)
 
 
@@ -318,8 +321,9 @@ def recheck(now: datetime, *, rehearsal=None, use_git=True, cal_root=None, runs=
         return 1
 
 
-def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=None, log=print) -> int:
+def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=None, log=print, use_git=True) -> int:
     """自動上傳（#46）：指定的版本還沒上傳過、且在繳交窗口內就上傳；失敗推播檔案請人手動上傳。
+    上傳紀錄立即 push 到 main，外部探針（probe）才看得到今天已繳交。
     只有正式模式上傳。演練不上傳：平台的演練窗口只收開賽首日（10/27）的檔案，
     演練產出的 10/26 等日期上傳必被拒，失敗推播會叫人手動上傳一個不該傳的檔案。"""
     if target is None:
@@ -345,18 +349,53 @@ def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=No
         rec = submit.upload(t, runs, now=now)
     except submit.UploadError as exc:
         msg = (f"{tag}🚨 自動上傳失敗：{exc}\n請 417steven（代理 frog8174）在 {ptr['upload_slot']} 照 workflow/submit_sop.md "
-               f"手動上傳這個檔案（截止 {t[5:]} 08:55），上傳後執行 python -m core.dplan.submit {t} --record")
+               f"手動上傳這個檔案（截止 {t[5:]} 08:55），上傳後執行 python tools/daily.py record --date {t}")
         notify.send(msg, Path(runs) / t / ptr["file"])
         log(msg)
         return 2
+    push_err = git_publish(Path(runs) / t, f"[upload] {t} 已自動上傳（版本 {rec['version']}，收件編號 {rec['submission_id']}）") \
+        if use_git else None
     c = rec["counts"]
     flagged = c.get("bad", 0) or c.get("warn", 0)
     msg = (f"{tag}{'⚠️' if flagged else '✅'} 已自動上傳 {rec['file']}（版本 {rec['version']}）：平台收件編號 {rec['submission_id']}，"
            f"檢核 pass {c.get('pass', 0)}／warn {c.get('warn', 0)}／bad {c.get('bad', 0)}，今日還可上傳 {rec['attempts_remaining']} 次"
-           + ("\n平台檢核有問題，請到後台「文件繳交」頁查看" if flagged else ""))
+           + ("\n平台檢核有問題，請到後台「文件繳交」頁查看" if flagged else "")
+           + (f"\n上傳紀錄 push 失敗（08:30 外部探針會誤報未上傳）：{push_err}" if push_err else ""))
     notify.send(msg)
     log(msg)
-    return 1 if flagged else 0
+    return 1 if flagged or push_err else 0
+
+
+def record(t: str, note: str = "", runs=RUNS, *, use_git=True, log=print) -> int:
+    """人工上傳後留紀錄（hash 必須是指定的版本）並 push，外部探針才看得到。"""
+    rec = submit.record_upload(t, note, runs)
+    push_err = git_publish(Path(runs) / t, f"[upload] {t} 人工上傳紀錄（版本 {rec['version']}）") if use_git else None
+    log(json.dumps(rec, ensure_ascii=False, indent=1) + (f"\n上傳紀錄 push 失敗：{push_err}" if push_err else ""))
+    return 0 if rec["in_window"] and not push_err else 1
+
+
+def probe(now: datetime, runs=RUNS, cal_root=None, log=print) -> int:
+    """外部探針（.github/workflows/probe.yml，交易日 08:30）：只讀 main 上的紀錄，看不到今天的上傳就推播。
+    跑在執行機以外，執行機整台停掉也抓得到（12:00 心跳只能靠「沒收到」發現）。"""
+    kw = {} if cal_root is None else {"root": cal_root}
+    t = now.date().isoformat()
+    if not (CONTEST[0] <= t <= CONTEST[1]) or not calendar.is_trading_day(now.date(), **kw):
+        log(f"{t} 不是初賽交易日，不檢查")
+        return 0
+    ptr = submit.ready(t, runs)
+    if ptr is not None and submit.uploaded(t, runs):
+        log(f"✅ {t} 已上傳 {ptr['file']}（版本 {ptr['version']}）")
+        return 0
+    if ptr is None:
+        msg = (f"🚨［外部探針］{now:%H:%M} GitHub 上沒有 {t} 的 D-Plan：執行機可能停了，或產出、push 失敗。"
+               f"請登入執行機執行 bash deploy/status.sh（08:55 截止）")
+    else:
+        msg = (f"🚨［外部探針］{now:%H:%M} GitHub 上沒有 {t} 的上傳紀錄（指定 {ptr['file']}，版本 {ptr['version']}）。"
+               f"還沒上傳：請照 workflow/submit_sop.md 立即上傳（08:55 截止）；"
+               f"已上傳：在執行機執行 python tools/daily.py record --date {t}")
+    notify.send(msg)
+    log(msg)
+    return 2
 
 
 def remind(now: datetime, runs=RUNS, cal_root=None, log=print, rehearsal=False) -> int:
@@ -375,7 +414,7 @@ def remind(now: datetime, runs=RUNS, cal_root=None, log=print, rehearsal=False) 
         notify.send(text)
         log(text)
         return 0
-    text = f"今天 {t} 請在 {ptr['upload_slot']} 上傳這個檔案（截止 08:55），上傳後執行 python -m core.dplan.submit {t} --record"
+    text = f"今天 {t} 請在 {ptr['upload_slot']} 上傳這個檔案（截止 08:55），上傳後執行 python tools/daily.py record --date {t}"
     notify.send(text, Path(runs) / t / ptr["file"])
     log(text)
     return 0
@@ -389,7 +428,7 @@ def escalate(now: datetime, runs=RUNS, cal_root=None, log=print, rehearsal=False
     if rehearsal:                         # 演練不上傳，沒有上傳紀錄是正常的
         log(f"［演練］{t} 不上傳，不告警")
         return 0
-    msg = f"🚨 {t} 指定的版本還沒有上傳紀錄，08:55 截止。已上傳請執行 python -m core.dplan.submit {t} --record"
+    msg = f"🚨 {t} 指定的版本還沒有上傳紀錄，08:55 截止。已上傳請執行 python tools/daily.py record --date {t}"
     notify.send(msg)
     log(msg)
     return 2
@@ -420,13 +459,14 @@ def heartbeat(now: datetime, runs=RUNS, market=MARKET, cal_root=None, mode="auto
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("step", choices=("produce", "recheck", "upload", "remind", "escalate", "heartbeat"))
+    ap.add_argument("step", choices=("produce", "recheck", "upload", "remind", "escalate", "heartbeat", "record", "probe"))
     ap.add_argument("--mode", choices=("auto", "rehearsal", "live"), default=os.environ.get("RUNNER_MODE", "auto"),
                     help="auto：目標日在開賽前就演練（預設，可用環境變數 RUNNER_MODE 改）")
     ap.add_argument("--rehearsal", action="store_true", help="等同 --mode rehearsal")
     ap.add_argument("--force", action="store_true", help="已有待上傳檔案也重新產出")
     ap.add_argument("--date", help="指定目標交易日（補產或演練用）")
     ap.add_argument("--no-git", action="store_true", help="不檢查 git、不 commit／push")
+    ap.add_argument("--note", default="", help="record：備註（例：競技場顯示成功）")
     args = ap.parse_args(argv)
     now = clock.now()
     mode = "rehearsal" if args.rehearsal else args.mode
@@ -439,10 +479,14 @@ def main(argv=None):
             return recheck(now, rehearsal=rehearsal, use_git=not args.no_git)
         if args.step == "heartbeat":
             return heartbeat(now, mode=mode)
+        if args.step == "probe":
+            return probe(now)
+        if args.step == "record":
+            return record(args.date or now.date().isoformat(), args.note, use_git=not args.no_git)
         reh = is_rehearsal(now.date().isoformat(), mode)
         runs = REHEARSAL if reh else RUNS
         if args.step == "upload":
-            return upload(now, runs, rehearsal=rehearsal)
+            return upload(now, runs, rehearsal=rehearsal, use_git=not args.no_git)
         return (remind if args.step == "remind" else escalate)(now, runs, rehearsal=reh)
     except Stop as exc:
         if exc.code:

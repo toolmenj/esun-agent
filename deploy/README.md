@@ -98,7 +98,7 @@ bash deploy/status.sh      # 排程是否在跑、今天各工作狀態、最近
 |---|---|
 | 看狀態 | `bash deploy/status.sh` |
 | 立刻跑一次某個工作 | `set -a; . ./.env; set +a; .venv/bin/python tools/scheduler.py --once produce-evening` |
-| 記錄人工上傳 | `.venv/bin/python -m core.dplan.submit <交易日> --record --note "競技場顯示成功"` |
+| 記錄人工上傳（並 push） | `.venv/bin/python tools/daily.py record --date <交易日> --note "競技場顯示成功"` |
 | 停止／重新啟動 | `bash deploy/stop.sh`、`bash deploy/start.sh` |
 | 更新程式 | 不用手動：每次產出前會 `git pull --ff-only`。`requirements.txt` 有變動時：`bash deploy/setup.sh` 後 `stop` 再 `start` |
 
@@ -108,6 +108,8 @@ bash deploy/status.sh      # 排程是否在跑、今天各工作狀態、最近
 
 **容器重啟後**：容器沒有 systemd，排程不會自己起來，要再執行一次 `bash deploy/start.sh`（錯過的工作會在時限內補跑）。
 每天 12:00 的心跳就是用來發現這件事：沒收到就登入檢查。
+另有不靠執行機的外部探針（`.github/workflows/probe.yml`）：交易日 08:30 在 main 上看不到當天的上傳紀錄就推播，
+需要隊長在 repo 的 Actions secrets 設定 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID`。
 
 ## 規則（協作規範）
 
