@@ -44,10 +44,11 @@
 
    ```bash
    cd ~/workspaces/esun-agent
-   .venv/bin/python -m core.dplan.submit <今天日期> --record --note "競技場顯示成功"
+   .venv/bin/python tools/daily.py record --date <今天日期> --note "競技場顯示成功"
    ```
 
-   （Docker 部署改用 `dc exec runner python -m core.dplan.submit ...`）
+   紀錄會 push 到 main。08:30 的外部探針（GitHub Actions）在 main 上看不到上傳紀錄就會推播告警。
+   （Docker 部署改用 `dc exec runner python tools/daily.py record ...`）
 
    不方便連執行機時，先在 Telegram 回報，當天補記錄即可；08:40 的告警只是提醒，不影響已完成的上傳
 

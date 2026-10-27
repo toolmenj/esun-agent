@@ -60,5 +60,5 @@ post_run:
   - id: notify
     description: Telegram 傳送指定的 D-Plan 檔案與摘要
   - id: submit
-    description: 人工上傳（workflow/submit_sop.md），上傳後 python -m core.dplan.submit <日期> --record
+    description: 人工上傳（workflow/submit_sop.md），上傳後 python tools/daily.py record --date <日期>（紀錄 push 到 main）
     note: 主辦方提供 API 後改為 core/dplan/submit.submit() 自動提交、回讀確認、指數退避重試

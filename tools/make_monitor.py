@@ -14,7 +14,7 @@
     alerts.json        當天告警
     state_after.json   只有 --simulate 有：當日收盤淨值
 日期目錄另有：
-    submissions.jsonl  人工上傳紀錄（python -m core.dplan.submit --record），in_window 為真才算有繳交
+    submissions.jsonl  上傳紀錄（自動上傳，或人工上傳後 python tools/daily.py record），in_window 為真才算有繳交
     receipt.json       主辦方回執（提交 API 出來後）：{"accepted": bool, "warnings": ["..."]}，有就以它為準
 沒有任何上傳紀錄時，繳交天數與警告次數以我方 validator「預估」，頁面會標明
 

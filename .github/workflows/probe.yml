@@ -1,0 +1,35 @@
+name: 上傳探針
+
+# 外部探針：交易日 08:30（台北）檢查 main 上有沒有今天的上傳紀錄，沒有就推播 Telegram（tools/daily.py probe）。
+# 跑在 GitHub、不靠執行機：執行機整台停掉也抓得到（12:00 心跳只能靠「沒收到」才發現）。
+# 執行機每次上傳（自動或人工 record）都會把紀錄 push 到 main，所以 main 上有紀錄就代表已繳交。
+#
+# 需要 repo secrets（Settings → Secrets and variables → Actions）：TELEGRAM_BOT_TOKEN、TELEGRAM_CHAT_ID，與執行機 .env 相同。
+# 沒設定時推播送不出去，但這個 job 仍會失敗，GitHub 會寄信給 repo 管理者。
+# GitHub 排程可能延遲幾分鐘到十幾分鐘，所以訂在 08:30（截止 08:55）；休市日由程式依 TWSE 休市表略過。
+
+on:
+  schedule:
+    - cron: "30 0 * * 1-5"   # UTC 00:30 = 台北 08:30，週一到週五
+  workflow_dispatch:          # 手動測試：Actions → 上傳探針 → Run workflow
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安裝相依套件
+        run: pip install -r requirements.txt
+
+      - name: 檢查今天的上傳紀錄
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python tools/daily.py probe

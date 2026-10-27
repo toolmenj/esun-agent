@@ -406,10 +406,31 @@ def test_upload_readback_mismatch_is_not_recorded(produced):
 def test_upload_step(produced, monkeypatch, cal):
     runs, sent, b = produced["runs"], produced["sent"], produced["backend"]
     assert daily.upload(at(10, 27, 7, 24), runs, rehearsal=True, cal_root=cal) == 0 and b.posted == []   # 強制演練不上傳
-    assert daily.upload(at(10, 27, 7, 24), runs, cal_root=cal) == 0
+    assert daily.upload(at(10, 27, 7, 24), runs, cal_root=cal, use_git=False) == 0
     assert "已自動上傳" in sent[-1][0] and len(b.posted) == 1
     assert daily.upload(at(10, 27, 8, 10), runs, cal_root=cal) == 0 and len(b.posted) == 1              # 同版本不重傳
     assert daily.remind(at(10, 27, 7, 25), runs, cal) == 0 and daily.escalate(at(10, 27, 8, 40), runs, cal) == 0
+
+
+def test_upload_pushes_record(produced, monkeypatch, cal):
+    pushed = []
+    monkeypatch.setattr(daily, "git_publish", lambda day, msg: pushed.append((day, msg)))
+    assert daily.upload(at(10, 27, 7, 24), produced["runs"], cal_root=cal) == 0
+    assert pushed == [(produced["runs"] / "2026-10-27", pushed[0][1])] and pushed[0][1].startswith("[upload]")
+    monkeypatch.setattr(daily, "git_publish", lambda day, msg: "push 被拒")
+    daily.record("2026-10-27", "", produced["runs"], log=lambda *a: None)                 # 人工紀錄也 push
+    assert daily.record("2026-10-27", "", produced["runs"], log=lambda *a: None) == 1    # push 失敗要看得出來
+
+
+def test_probe(produced, cal):
+    runs, sent = produced["runs"], produced["sent"]
+    assert daily.probe(at(10, 26, 8, 30), runs, cal, log=lambda *a: None) == 0           # 開賽前、休市：不檢查
+    assert daily.probe(at(10, 28, 8, 30), runs, cal, log=lambda *a: None) == 2
+    assert "沒有 2026-10-28 的 D-Plan" in sent[-1][0]                                   # 執行機沒產出（或停機）
+    assert daily.probe(at(10, 27, 8, 30), runs, cal, log=lambda *a: None) == 2
+    assert "沒有 2026-10-27 的上傳紀錄" in sent[-1][0]
+    daily.upload(at(10, 27, 7, 24), runs, cal_root=cal, use_git=False, log=lambda *a: None)
+    assert daily.probe(at(10, 27, 8, 30), runs, cal, log=lambda *a: None) == 0
 
 
 def test_upload_step_failure_asks_for_manual_upload(produced, monkeypatch, cal):
