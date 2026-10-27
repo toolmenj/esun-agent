@@ -15,6 +15,7 @@ schema 說明另寫 05:00–08:55（待主辦方確認，#10），所以預設�
 import argparse
 import hashlib
 import json
+import subprocess
 import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -149,6 +150,31 @@ def record_upload(trade_date: str, note: str = "", runs=RUNS, now: datetime | No
     return rec
 
 
+def publish(trade_date: str, message: str, runs=RUNS) -> str | None:
+    """把當日的上傳紀錄 commit 並 push 到 main：GitHub 上的巡檢（tools/watchdog.py）只看得到 main，
+    執行機斷線時才能從外部發現「今天沒上傳」。沒有新紀錄就不 commit。失敗只回傳錯誤訊息，不擋流程。"""
+    p = Path(runs) / trade_date / "submissions.jsonl"
+    if not p.exists():
+        return None
+
+    def git(*args):
+        r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+        if r.returncode != 0:
+            raise RuntimeError(f"git {' '.join(args)} 失敗：{(r.stderr or r.stdout).strip()[:300]}")
+        return r.stdout.strip()
+
+    try:
+        rel = str(p.relative_to(ROOT))
+        git("add", rel)
+        if not git("diff", "--cached", "--name-only", "--", rel):
+            return None
+        git("commit", "--quiet", "-m", message, "--", rel)
+        git("push", "--quiet")
+        return None
+    except (RuntimeError, ValueError) as exc:
+        return str(exc)
+
+
 def uploaded(trade_date: str, runs=RUNS) -> bool:
     """SUBMIT.json 指定的版本已有上傳紀錄（改版後舊版本的紀錄不算）。"""
     ptr = ready(trade_date, runs)
@@ -204,6 +230,9 @@ def main(argv=None):
     if args.record:
         rec = record_upload(args.trade_date, args.note, Path(args.runs))
         print(json.dumps(rec, ensure_ascii=False, indent=1))
+        err = publish(args.trade_date, f"[upload] {args.trade_date} 人工上傳紀錄（版本 {rec['version']}）", Path(args.runs))
+        if err:
+            print(f"上傳紀錄 push 失敗（GitHub 巡檢會誤報沒上傳）：{err}", file=sys.stderr)
         return 0 if rec["in_window"] else 1
     ptr = ready(args.trade_date, Path(args.runs))
     if ptr is None:

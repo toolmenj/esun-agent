@@ -562,3 +562,64 @@ def test_heartbeat(env, cal):
     assert "執行機正常" in text and "20261023" in text and "明天不是交易日" in text   # 週六中午
     daily.heartbeat(at(10, 26, 12, 0), env["runs"], env["market"], cal, log=lambda *a: None)
     assert "2026-10-27（正式" in env["sent"][-1][0]                                 # 10/26 中午：今晚產出第一份正式
+
+
+# ---------------------------------------------------------------- 外部監控（執行機斷網時也能告警）
+
+
+import watchdog  # noqa: E402
+
+
+def test_ping(monkeypatch):
+    calls = []
+    monkeypatch.delenv("HEALTHCHECK_URL", raising=False)
+    assert scheduler.ping(get=lambda url, timeout: calls.append(url)) is False and calls == []   # 沒設定就略過
+    assert scheduler.ping("https://hc.example/abc", get=lambda url, timeout: calls.append((url, timeout))) is True
+    assert calls == [("https://hc.example/abc", 10)]
+
+    def down(url, timeout):
+        raise requests.ConnectionError("Failed to resolve")
+    assert scheduler.ping("https://hc.example/abc", get=down) is False      # 斷網：不丟例外，排程照跑
+
+
+def test_publish_outside_repo_returns_error(produced):
+    runs = produced["runs"]
+    submit.upload("2026-10-27", runs, now=at(10, 27, 7, 24))
+    assert submit.publish("2026-10-27", "x", runs)                            # 不在 repo 裡：回傳錯誤，不丟例外
+    assert submit.publish("2026-10-28", "x", runs) is None                    # 沒有上傳紀錄：不 commit
+
+
+def test_upload_step_publishes_record(produced, monkeypatch, cal):
+    runs, sent = produced["runs"], produced["sent"]
+    pushed = []
+    monkeypatch.setattr(submit, "publish", lambda t, message, runs: pushed.append((t, message)) or None)
+    assert daily.upload(at(10, 27, 7, 24), runs, cal_root=cal) == 0 and pushed == []          # 預設不碰 git（測試、--no-git）
+    assert daily.upload(at(10, 27, 8, 10), runs, cal_root=cal, use_git=True) == 0
+    assert pushed == [("2026-10-27", "[upload] 2026-10-27 上傳紀錄")]                       # 已上傳：補推之前沒推上去的紀錄
+
+    monkeypatch.setattr(submit, "publish", lambda t, message, runs: "git push 失敗：Could not resolve host")
+    (runs / "2026-10-27" / "submissions.jsonl").unlink()
+    assert daily.upload(at(10, 27, 8, 11), runs, cal_root=cal, use_git=True) == 0             # push 失敗不影響上傳
+    assert "上傳紀錄 push 失敗" in sent[-1][0]
+
+
+def test_watchdog(produced, cal):
+    runs, alerts = produced["runs"], []
+    kw = dict(runs=runs, cal_root=cal, send=alerts.append)
+    assert "沒有上傳紀錄" in watchdog.check("2026-10-27", runs)
+    assert watchdog.main(["--date", "2026-10-27"], **kw) == 1 and "08:55 截止" in alerts[-1]
+    submit.upload("2026-10-27", runs, now=at(10, 27, 7, 24))
+    assert watchdog.check("2026-10-27", runs) is None
+    assert watchdog.main(["--date", "2026-10-27"], **kw) == 0
+    assert "SUBMIT.json" in watchdog.check("2026-10-28", runs)              # 執行機沒產出（或斷網推不上來）
+    assert watchdog.main(["--date", "2026-11-01"], **kw) == 0               # 週日不檢查
+    assert watchdog.main(["--date", "2026-10-26"], **kw) == 0               # 開賽前不檢查
+    assert len(alerts) == 1
+
+
+def test_watchdog_calendar_unavailable_checks_weekdays(monkeypatch):
+    def broken(d, **kw):
+        raise calendar.CalendarError("openapi 連不上")
+    monkeypatch.setattr(watchdog.calendar, "is_trading_day", broken)
+    assert watchdog.is_trading_day(date(2026, 10, 28))[0] is True           # 寧可誤報也不漏報
+    assert watchdog.is_trading_day(date(2026, 11, 1))[0] is False

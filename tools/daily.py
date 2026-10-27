@@ -276,7 +276,7 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
             + (f"\n紀錄 push 失敗（不影響上傳）：{push_err}" if push_err else ""))
     notify.send(text, day / ptr["file"])
     log(text)
-    up = upload(now, runs, target=t, rehearsal=rehearsal, log=log)
+    up = upload(now, runs, target=t, rehearsal=rehearsal, log=log, use_git=use_git and not rehearsal)
     return max(1 if warns or push_err else 0, up)
 
 
@@ -318,10 +318,11 @@ def recheck(now: datetime, *, rehearsal=None, use_git=True, cal_root=None, runs=
         return 1
 
 
-def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=None, log=print) -> int:
+def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=None, log=print, use_git=False) -> int:
     """自動上傳（#46）：指定的版本還沒上傳過、且在繳交窗口內就上傳；失敗推播檔案請人手動上傳。
     只有正式模式上傳。演練不上傳：平台的演練窗口只收開賽首日（10/27）的檔案，
-    演練產出的 10/26 等日期上傳必被拒，失敗推播會叫人手動上傳一個不該傳的檔案。"""
+    演練產出的 10/26 等日期上傳必被拒，失敗推播會叫人手動上傳一個不該傳的檔案。
+    use_git：上傳紀錄 push 到 main（含之前沒推上去的），給 GitHub 巡檢看（tools/watchdog.py）。"""
     if target is None:
         d = target_date(now, cal_root)
         if d is None:
@@ -334,7 +335,11 @@ def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=No
         log(f"{t} 是演練，不自動上傳（平台只收正式交易日的檔案）")
         return 0
     ptr = submit.ready(t, runs)
-    if ptr is None or submit.uploaded(t, runs):
+    if ptr is None:
+        return 0
+    if submit.uploaded(t, runs):
+        if use_git and (err := submit.publish(t, f"[upload] {t} 上傳紀錄", runs)):
+            log(f"上傳紀錄 push 失敗：{err}")
         return 0
     opened, closes = submit.window(t)
     if not opened <= now < closes:
@@ -354,6 +359,8 @@ def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=No
     msg = (f"{tag}{'⚠️' if flagged else '✅'} 已自動上傳 {rec['file']}（版本 {rec['version']}）：平台收件編號 {rec['submission_id']}，"
            f"檢核 pass {c.get('pass', 0)}／warn {c.get('warn', 0)}／bad {c.get('bad', 0)}，今日還可上傳 {rec['attempts_remaining']} 次"
            + ("\n平台檢核有問題，請到後台「文件繳交」頁查看" if flagged else ""))
+    if use_git and (err := submit.publish(t, f"[upload] {t} 已自動上傳（版本 {rec['version']}，收件編號 {rec['submission_id']}）", runs)):
+        msg += f"\n上傳紀錄 push 失敗（不影響上傳，GitHub 巡檢可能誤報）：{err}"
     notify.send(msg)
     log(msg)
     return 1 if flagged else 0
@@ -442,7 +449,7 @@ def main(argv=None):
         reh = is_rehearsal(now.date().isoformat(), mode)
         runs = REHEARSAL if reh else RUNS
         if args.step == "upload":
-            return upload(now, runs, rehearsal=rehearsal)
+            return upload(now, runs, rehearsal=rehearsal, use_git=not args.no_git)
         return (remind if args.step == "remind" else escalate)(now, runs, rehearsal=reh)
     except Stop as exc:
         if exc.code:
