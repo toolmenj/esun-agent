@@ -24,6 +24,7 @@ import yaml
 
 from core.data import calendar
 from core.dplan.validator import REJECT, WARN, validate
+from core.dplan.audit import STATE_FILE, audit_file
 from core.ledger import datapack
 from core.ops import clock
 
@@ -38,6 +39,10 @@ UPLOAD_SLOT = (time(7, 30), time(8, 30))
 
 class UploadError(RuntimeError):
     pass
+
+
+class ValidationError(UploadError):
+    """計畫本身未通過，不能改叫人工上傳同一份檔案。"""
 
 
 def team_id() -> str:
@@ -60,7 +65,7 @@ def sha256(path: Path) -> str:
 
 
 def preflight(path: Path, trade_date: str, *, now: datetime | None = None, cal_root=None) -> tuple[list[str], list[str]]:
-    """(擋下的問題, 警告)。擋下的問題不得上傳；警告照樣上傳但要推播（不交也是記警告）。"""
+    """(擋下的問題, 警告)。重驗後僅 REJECT 阻止提交；WARN/SKIP 記錄並通知。"""
     now = now or clock.now()
     path = Path(path)
     blocks, warns = [], []
@@ -72,6 +77,8 @@ def preflight(path: Path, trade_date: str, *, now: datetime | None = None, cal_r
         plan = json.loads(path.read_text(encoding="utf-8"))
     except ValueError as exc:
         return blocks + [f"不是合法 JSON：{exc}"], warns
+    if not isinstance(plan, dict):
+        return blocks + ["D-Plan 必須是 JSON object"], warns
     if plan.get("team_id") != team_id():
         blocks.append(f"team_id 應為 {team_id()}，實際是 {plan.get('team_id')}")
     if plan.get("trade_date") != trade_date:
@@ -84,22 +91,31 @@ def preflight(path: Path, trade_date: str, *, now: datetime | None = None, cal_r
         warns.append(f"無法確認是否為交易日：{exc}")
     if now >= window(trade_date)[1]:
         blocks.append(f"已過繳交截止時間 {window(trade_date)[1]:%m/%d %H:%M}")
-    done = (plan.get("agent_metadata") or {}).get("run_completed_at", "")
+    schema_errors = [f for f in validate(plan, str(SCHEMA), path=str(path)) if f.level == REJECT]
+    if schema_errors:
+        return blocks + [f"結構檢查 {f.code}：{f.message}" for f in schema_errors], warns
+    done = plan["agent_metadata"]["run_completed_at"]
     if done and done > now.isoformat(timespec="seconds"):
         blocks.append(f"run_completed_at {done} 晚於現在（指南：不得晚於實際提交時間）")
 
-    for f in validate(plan, str(SCHEMA), path=str(path)):           # 結構層重驗一次，不只相信產出端
-        if f.level == REJECT:
-            blocks.append(f"結構檢查 {f.code}：{f.message}")
+    try:
+        preceding = calendar.trading_days(date.fromisoformat(trade_date) - timedelta(days=30),
+                                         date.fromisoformat(trade_date) - timedelta(days=1), **kw)
+        if not preceding:
+            warns.append("無法確認前一交易日")
+        for f in audit_file(path, expected_as_of=preceding[-1].isoformat() if preceding else None):
+            (blocks if f.level == REJECT else warns).append(f"完整重驗 {f.code}[{f.level}]：{f.message}")
+    except (OSError, ValueError, KeyError, TypeError, calendar.CalendarError) as exc:
+        warns.append(f"缺少或無效的 {STATE_FILE}，未完成完整重驗：{exc}")
     fpath = path.parent / "findings.json"
     if not fpath.exists():
         blocks.append("缺少 findings.json（產出端的完整驗證結果）")
     else:
-        for f in json.loads(fpath.read_text(encoding="utf-8")):
-            if f["level"] == REJECT:
-                blocks.append(f"驗證 {f['code']}：{f['message']}")
-            elif f["level"] == WARN:
-                warns.append(f"驗證 {f['code']}：{f['message']}（主辦方會記警告）")
+        try:
+            for f in json.loads(fpath.read_text(encoding="utf-8")):
+                (blocks if f["level"] == REJECT else warns).append(f"驗證 {f['code']}[{f['level']}]：{f['message']}")
+        except (ValueError, KeyError, TypeError) as exc:
+            blocks.append(f"findings.json 無效：{exc}")
     return blocks, warns
 
 
@@ -110,6 +126,13 @@ def mark_ready(path: Path, trade_date: str, version: str, warns: list[str], runs
     final = day / path.name
     if path.resolve() != final.resolve():
         final.write_bytes(path.read_bytes())                        # 根目錄放一份同名副本，上傳就拿這個
+        for name in (STATE_FILE, "findings.json"):
+            source = path.parent / name
+            target = final.parent / name
+            if source.exists():
+                target.write_bytes(source.read_bytes())
+            elif target.exists():
+                target.unlink()    # 不可沿用另一版的驗證輸入
     ptr = {"trade_date": trade_date, "file": final.name, "version": version, "sha256": sha256(final),
            "prepared_at": clock.now_ts(), "warnings": warns,
            "window": [t.isoformat() for t in window(trade_date)],
@@ -155,7 +178,7 @@ def uploaded(trade_date: str, runs=RUNS) -> bool:
     return ptr is not None and any(r["sha256"] == ptr["sha256"] for r in submissions(trade_date, runs))
 
 
-def upload(trade_date: str, runs=RUNS, *, now: datetime | None = None, session=None) -> dict:
+def upload(trade_date: str, runs=RUNS, *, now: datetime | None = None, session=None, cal_root=None) -> dict:
     """自動上傳 SUBMIT.json 指定的檔案：hash 相符、在窗口內、未達每日上限才送出；送出後回讀今日繳交狀態，
     收件編號相符才寫上傳紀錄。任何失敗丟 UploadError（訊息不含帳密與 token），由呼叫端推播請人手動上傳。"""
     now = now or clock.now()
@@ -170,6 +193,9 @@ def upload(trade_date: str, runs=RUNS, *, now: datetime | None = None, session=N
         raise UploadError(f"現在不在繳交窗口 {opened:%m/%d %H:%M}～{closes:%m/%d %H:%M} 內")
     if len(submissions(trade_date, runs)) >= DAILY_LIMIT:
         raise UploadError(f"{trade_date} 已記錄 {DAILY_LIMIT} 次上傳，達每日上限")
+    blocks, warns = preflight(Path(runs) / trade_date / ptr["file"], trade_date, now=now, cal_root=cal_root)
+    if blocks:
+        raise ValidationError("提交前完整重驗未通過：\n- " + "\n- ".join(blocks))
     try:
         s = datapack.login(session)
         r = s.post(datapack.BACKEND + "/api/submissions/dplan/", data=raw, timeout=60,
@@ -191,7 +217,7 @@ def upload(trade_date: str, runs=RUNS, *, now: datetime | None = None, session=N
     counts = got.get("counts") or {}
     rec = record_upload(trade_date, f"自動上傳：平台收件編號 {got['id']}，第 {got.get('attempt_no')} 次，"
                                     f"檢核 {json.dumps(counts, ensure_ascii=False)}", runs, now)
-    return {**rec, "submission_id": got["id"], "counts": counts, "attempts_remaining": got.get("attempts_remaining")}
+    return {**rec, "submission_id": got["id"], "counts": counts, "attempts_remaining": got.get("attempts_remaining"), "warnings": warns}
 
 
 def main(argv=None):

@@ -236,7 +236,7 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
         (out_dir / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
         raise Stop(f"{t} run_day 發生錯誤：{type(exc).__name__}: {exc}")
     if result["as_of"] != as_of.isoformat():
-        result["alerts"].append(f"依據日 {result['as_of']} 不是預期的 {as_of}（交易所臨時休市？）")
+        raise Stop(f"依據日 {result['as_of']} 不是預期的 {as_of}，停止指定提交版本；請確認行情或交易日曆")
     (out_dir / "run.json").write_text(json.dumps({**{k: v for k, v in result.items() if k != "settled"},
                                                   "version": version, "rehearsal": rehearsal},
                                                  ensure_ascii=False, indent=1), encoding="utf-8")
@@ -342,18 +342,26 @@ def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=No
         return 0
     tag = "［演練］" if rehearsal else ""
     try:
-        rec = submit.upload(t, runs, now=now)
+        rec = submit.upload(t, runs, now=now, cal_root=cal_root)
+    except submit.ValidationError as exc:
+        msg = f"{tag}🚨 計畫驗證未通過，停止上傳；請修復資料或程式後重新產出：{exc}"
+        notify.send(msg)
+        log(msg)
+        return 2
     except submit.UploadError as exc:
         msg = (f"{tag}🚨 自動上傳失敗：{exc}\n請 417steven（代理 frog8174）在 {ptr['upload_slot']} 照 workflow/submit_sop.md "
                f"手動上傳這個檔案（截止 {t[5:]} 08:55），上傳後執行 python -m core.dplan.submit {t} --record")
         notify.send(msg, Path(runs) / t / ptr["file"])
         log(msg)
         return 2
+    local_warns = rec.get("warnings", [])
     c = rec["counts"]
     flagged = c.get("bad", 0) or c.get("warn", 0)
     msg = (f"{tag}{'⚠️' if flagged else '✅'} 已自動上傳 {rec['file']}（版本 {rec['version']}）：平台收件編號 {rec['submission_id']}，"
            f"檢核 pass {c.get('pass', 0)}／warn {c.get('warn', 0)}／bad {c.get('bad', 0)}，今日還可上傳 {rec['attempts_remaining']} 次"
            + ("\n平台檢核有問題，請到後台「文件繳交」頁查看" if flagged else ""))
+    if local_warns:
+        msg += "\n本地檢查提醒（不阻止上傳）：\n" + "\n".join(local_warns)
     notify.send(msg)
     log(msg)
     return 1 if flagged else 0

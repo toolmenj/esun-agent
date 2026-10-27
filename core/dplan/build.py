@@ -54,10 +54,11 @@ class DayContext:
     code_version: str = "git:unknown"
     run_started_at: str = ""
     run_completed_at: str = ""
+    reference_nav: float | None = None    # 主辦方 nav_tradable（不是 aum，也不以本地行情覆蓋）
 
 
 def prev_nav(ctx: DayContext) -> float:
-    return ctx.cash + sum(n * ctx.prev_close[t] for t, n in ctx.holdings.items())
+    return ctx.reference_nav if ctx.reference_nav is not None else ctx.cash + sum(n * ctx.prev_close[t] for t, n in ctx.holdings.items())
 
 
 def official_shares(weight: float, nav: float, close: float) -> int:
