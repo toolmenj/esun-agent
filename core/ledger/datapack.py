@@ -10,6 +10,7 @@
 """
 
 import json
+import math
 import os
 import re
 from datetime import datetime
@@ -34,6 +35,8 @@ class DataPackError(RuntimeError):
 
 def parse(pack: dict, trade_date: str, as_of: str, team_id: str = TEAM_ID) -> dict:
     """驗證並取出 {"holdings", "cash", "nav", "as_of"}；資料包不能用時丟 DataPackError。"""
+    if not isinstance(pack, dict):
+        raise DataPackError("資料包必須為 JSON object")
     if pack.get("doc_type") != "DataPack":
         raise DataPackError(f"不是資料包（doc_type={pack.get('doc_type')!r}）")
     if pack.get("team_id") != team_id:
@@ -42,14 +45,32 @@ def parse(pack: dict, trade_date: str, as_of: str, team_id: str = TEAM_ID) -> di
         raise DataPackError(f"資料包對應交易日 {pack.get('trade_date')}，不是 {trade_date}")
     if pack.get("account") is None or pack.get("holdings") is None:
         raise DataPackError(f"{trade_date} 的資料包還沒有結算資料（missing={pack.get('missing')}），結算後請重新下載")
+    if set(pack.get("missing") or []) & {"prev_settlement", "prev_close"}:
+        raise DataPackError(f"資料包缺少結算或前收（missing={pack['missing']}），不能驗證持股與淨值")
     if pack.get("as_of_date") not in (None, as_of):
         raise DataPackError(f"資料包結算日 {pack['as_of_date']} 不是前一交易日 {as_of}")
-    holdings = {}
-    for h in pack["holdings"]:
-        if h["shares"]:
-            holdings[str(h["code"])] = int(h["shares"])
-    return {"holdings": holdings, "cash": float(pack["account"]["cash"]),
-            "nav": float(pack["account"]["nav_tradable"]), "as_of": pack.get("as_of_date")}
+    finite = lambda n: isinstance(n, (int, float)) and not isinstance(n, bool) and math.isfinite(n)
+    try:
+        cash, nav = pack["account"]["cash"], pack["account"]["nav_tradable"]
+        if not finite(cash) or cash < 0 or not finite(nav) or nav <= 0:
+            raise ValueError("現金或可交易淨值無效")
+        if not isinstance(pack["holdings"], list):
+            raise ValueError("holdings 必須為陣列")
+        holdings, seen = {}, set()
+        for h in pack["holdings"]:
+            t, n = str(h["code"]), h["shares"]
+            if t in seen or not re.fullmatch(r"\d{4}", t):
+                raise ValueError(f"持股代號 {t} 重複或無效")
+            seen.add(t)
+            if not finite(n) or n < 0 or int(n) != n:
+                raise ValueError(f"{t} 股數不是非負整數")
+            if n:
+                holdings[t] = int(n)
+        if pack.get("as_of_date") is None and (holdings or cash != nav):
+            raise ValueError("無結算日期僅允許初始全現金、零持股資料包")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise DataPackError(f"資料包帳戶或持股無效：{exc}") from exc
+    return {"holdings": holdings, "cash": float(cash), "nav": float(nav), "as_of": pack.get("as_of_date")}
 
 
 def feedback(pack: dict) -> list[str]:

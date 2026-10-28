@@ -97,7 +97,9 @@ def git_preflight(pull=True):
     branch = git("branch", "--show-current")
     if branch != "main":
         raise Stop(f"執行機不在 main（目前 {branch}）：正式 D-Plan 只能用 main 產出")
-    dirty = git("status", "--porcelain", "--untracked-files=no")
+    # logs/ 是執行機自己寫的紀錄，不是程式碼，不影響 code_version：不擋產出（10/28 盤前改版後追加的上傳紀錄擋了整晚）
+    dirty = "\n".join(x for x in git("status", "--porcelain", "--untracked-files=no").splitlines()
+                      if not x.split(None, 1)[-1].startswith("logs/"))
     if dirty:
         raise Stop(f"執行機工作目錄有未提交的改動，code_version 會對不上，停止產出：\n{dirty[:300]}")
     if pull:
@@ -236,7 +238,7 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
         (out_dir / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
         raise Stop(f"{t} run_day 發生錯誤：{type(exc).__name__}: {exc}")
     if result["as_of"] != as_of.isoformat():
-        result["alerts"].append(f"依據日 {result['as_of']} 不是預期的 {as_of}（交易所臨時休市？）")
+        raise Stop(f"依據日 {result['as_of']} 不是預期的 {as_of}，停止指定提交版本；請確認行情或交易日曆")
     (out_dir / "run.json").write_text(json.dumps({**{k: v for k, v in result.items() if k != "settled"},
                                                   "version": version, "rehearsal": rehearsal},
                                                  ensure_ascii=False, indent=1), encoding="utf-8")
@@ -276,7 +278,8 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
             + (f"\n紀錄 push 失敗（不影響上傳）：{push_err}" if push_err else ""))
     notify.send(text, day / ptr["file"])
     log(text)
-    up = upload(now, runs, target=t, rehearsal=rehearsal, log=log, use_git=use_git and not rehearsal)
+    # 用產出完成後的時間：now 是工作開始時間，早於 D-Plan 的 run_completed_at，提交前重驗會判「晚於現在」擋下（10/29 00:25）
+    up = upload(clock_now(), runs, target=t, rehearsal=rehearsal, log=log, use_git=use_git and not rehearsal)
     return max(1 if warns or push_err else 0, up)
 
 
@@ -347,18 +350,26 @@ def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=No
         return 0
     tag = "［演練］" if rehearsal else ""
     try:
-        rec = submit.upload(t, runs, now=now)
+        rec = submit.upload(t, runs, now=now, cal_root=cal_root)
+    except submit.ValidationError as exc:
+        msg = f"{tag}🚨 計畫驗證未通過，停止上傳；請修復資料或程式後重新產出：{exc}"
+        notify.send(msg)
+        log(msg)
+        return 2
     except submit.UploadError as exc:
         msg = (f"{tag}🚨 自動上傳失敗：{exc}\n請 417steven（代理 frog8174）在 {ptr['upload_slot']} 照 workflow/submit_sop.md "
                f"手動上傳這個檔案（截止 {t[5:]} 08:55），上傳後執行 python -m core.dplan.submit {t} --record")
         notify.send(msg, Path(runs) / t / ptr["file"])
         log(msg)
         return 2
+    local_warns = rec.get("warnings", [])
     c = rec["counts"]
     flagged = c.get("bad", 0) or c.get("warn", 0)
     msg = (f"{tag}{'⚠️' if flagged else '✅'} 已自動上傳 {rec['file']}（版本 {rec['version']}）：平台收件編號 {rec['submission_id']}，"
            f"檢核 pass {c.get('pass', 0)}／warn {c.get('warn', 0)}／bad {c.get('bad', 0)}，今日還可上傳 {rec['attempts_remaining']} 次"
            + ("\n平台檢核有問題，請到後台「文件繳交」頁查看" if flagged else ""))
+    if local_warns:
+        msg += "\n本地檢查提醒（不阻止上傳）：\n" + "\n".join(local_warns)
     if use_git and (err := submit.publish(t, f"[upload] {t} 已自動上傳（版本 {rec['version']}，收件編號 {rec['submission_id']}）", runs)):
         msg += f"\n上傳紀錄 push 失敗（不影響上傳，GitHub 巡檢可能誤報）：{err}"
     notify.send(msg)

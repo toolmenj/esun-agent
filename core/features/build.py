@@ -59,6 +59,10 @@ def compute(p: dict[str, pd.DataFrame], revenue: list[MonthlyRevenue], as_of: st
     turnover = p["turnover"].loc[:as_of]
     inst = p["inst"].loc[:as_of]
 
+    required = max(params["min_history_days"], lb["price_momentum"] + 1, lb["price_momentum_skip"] + 1)
+    if len(close) < required:
+        raise ValueError(f"{as_of} 以前只有 {len(close)} 個交易日，五因子備援至少需要 {required} 日")
+
     enough = close.notna().sum() >= params["min_history_days"]
     tickers = enough[enough].index
 

@@ -18,6 +18,7 @@ import daily  # noqa: E402
 from core.data import calendar  # noqa: E402
 from core.dplan import submit  # noqa: E402
 from core.ops import clock, notify  # noqa: E402
+from tests.dplan_factory import write_valid_plan  # noqa: E402
 
 FIX = Path(__file__).parent / "fixtures" / "data"
 GOLDEN = Path(__file__).parent / "golden" / "D-Plan_TEAM_042_2026-10-27.json"
@@ -75,7 +76,7 @@ def day(tmp_path, monkeypatch):
     monkeypatch.setattr(submit, "team_id", lambda: "TEAM_042")
     v = tmp_path / "runs" / "2026-10-27" / "versions" / "1945"
     v.mkdir(parents=True)
-    shutil.copy(GOLDEN, v / GOLDEN.name)
+    write_valid_plan(v / GOLDEN.name)
     (v / "findings.json").write_text("[]", encoding="utf-8")
     return v
 
@@ -86,7 +87,7 @@ def test_window_starts_previous_calendar_day():
     assert submit.window("2026-11-02")[0] == at(11, 1, 19, 30)                # 週一的窗口從週日晚上開始
 
 
-def test_preflight_passes_official_positive(day, cal):
+def test_preflight_passes_fully_validated_portfolio(day, cal):
     blocks, warns = submit.preflight(day / GOLDEN.name, "2026-10-27", now=at(10, 27, 8, 0), cal_root=cal)
     assert blocks == [] and warns == []
 
@@ -104,7 +105,7 @@ def test_preflight_findings_levels(day, cal):
     f = day / GOLDEN.name
     (day / "findings.json").write_text(json.dumps([{"level": "WARN", "code": "C2", "message": "現金比例超過 25%"}]), encoding="utf-8")
     blocks, warns = submit.preflight(f, "2026-10-27", now=at(10, 27, 8, 0), cal_root=cal)
-    assert blocks == [] and "C2" in warns[0]                               # 警告照樣上傳（不交也記警告）
+    assert blocks == [] and any("C2" in w for w in warns)             # 警告通知但不阻止上傳
     (day / "findings.json").write_text(json.dumps([{"level": "REJECT", "code": "C1", "message": "schema"}]), encoding="utf-8")
     assert submit.preflight(f, "2026-10-27", now=at(10, 27, 8, 0), cal_root=cal)[0]
     (day / "findings.json").unlink()
@@ -163,11 +164,12 @@ def env(tmp_path, monkeypatch, cal):
         calls.append(t)
         llm.append(use_llm)
         out_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy(GOLDEN, out_dir / GOLDEN.name)
+        write_valid_plan(out_dir / GOLDEN.name)
         (out_dir / "findings.json").write_text("[]", encoding="utf-8")
         (out_dir / "ledger.json").write_text(json.dumps({"source": "api"}), encoding="utf-8")
         (out_dir / "portfolio.json").write_text(json.dumps({"rebalance_day": True}), encoding="utf-8")
-        return {"as_of": "2026-10-23", "alerts": [], "dplan_path": str(out_dir / GOLDEN.name), "decisions": 21,
+        return {"as_of": daily.expected_as_of(date.fromisoformat(t), cal).isoformat(),
+                "alerts": [], "dplan_path": str(out_dir / GOLDEN.name), "decisions": 21,
                 "orders": 21, "no_trade": 0, "calibration": {"mode": "weighted"}, "tech_share": 0.9,
                 "active_share": {"min": 0.6}, "code_version": "git:abc1234"}
 
@@ -370,6 +372,10 @@ def produced(env, monkeypatch):
     daily.produce(at(10, 26, 19, 45), **env["kw"])
     backend = FakeBackend()
     monkeypatch.setattr(submit.datapack, "login", lambda session=None: session or backend)
+    # 固定官方交易日曆，所有 upload() 邊界重驗都保持離線。
+    original_is_trading_day = submit.calendar.is_trading_day
+    monkeypatch.setattr(submit.calendar, "is_trading_day",
+                        lambda d, *a, **k: original_is_trading_day(d, root=env["kw"]["cal_root"]))
     return {**env, "backend": backend}
 
 
@@ -623,3 +629,60 @@ def test_watchdog_calendar_unavailable_checks_weekdays(monkeypatch):
     monkeypatch.setattr(watchdog.calendar, "is_trading_day", broken)
     assert watchdog.is_trading_day(date(2026, 10, 28))[0] is True           # 寧可誤報也不漏報
     assert watchdog.is_trading_day(date(2026, 11, 1))[0] is False
+
+
+@pytest.mark.parametrize("code", ["C1b", "C2", "C9", "C-UNIV", "C-CNT", "C-WGT", "C-CASH",
+                                  "A-NAV", "A-GROUP", "A-THEME", "A-EVENT", "A-AS"])
+def test_warning_still_uploads_and_notifies(produced, monkeypatch, cal, code):
+    from core.dplan.validator import Finding, WARN
+    runs = produced["runs"]
+    day = runs / "2026-10-27"
+    (day / "findings.json").write_text(json.dumps([
+        {"level": "WARN", "code": code, "message": "提醒"}]))
+    monkeypatch.setattr(submit, "audit_file", lambda *a, **k: [Finding(code, WARN, "提醒")])
+    assert daily.upload(at(10, 27, 7, 24), runs, cal_root=cal) == 0
+    assert len(produced["backend"].posted) == 1
+    assert code in produced["sent"][-1][0]
+    assert "本地檢查提醒" in produced["sent"][-1][0]
+
+
+def test_missing_audit_context_notifies_without_blocking(day, cal):
+    (day / "validation_state.json").unlink()
+    blocks, warns = submit.preflight(day / GOLDEN.name, "2026-10-27", now=at(10, 27, 8), cal_root=cal)
+    assert blocks == []
+    assert any("未完成完整重驗" in w for w in warns)
+
+
+def test_reject_still_stops_before_backend(produced, monkeypatch, cal):
+    from core.dplan.validator import Finding, REJECT
+    monkeypatch.setattr(submit, "audit_file", lambda *a, **k: [Finding("C13", REJECT, "超賣")])
+    assert daily.upload(at(10, 27, 7, 24), produced["runs"], cal_root=cal) == 2
+    assert produced["backend"].posted == []
+    assert "停止上傳" in produced["sent"][-1][0]
+
+
+def test_preflight_ignores_runner_logs(monkeypatch):
+    """10/28：盤前改版 commit 了當日資料夾，之後追加的上傳紀錄讓工作目錄「不乾淨」，擋了整晚的產出。"""
+    status = {"out": ""}
+
+    def fake_git(*args, check=True):
+        if args[0] == "branch":
+            return "main"
+        if args[0] == "status":
+            return status["out"]
+        return ""
+    monkeypatch.setattr(daily, "git", fake_git)
+    status["out"] = "M logs/runs/2026-10-28/submissions.jsonl"                 # git() 會 strip：第一行開頭空白被吃掉
+    daily.git_preflight()
+    status["out"] = "M logs/runs/2026-10-28/submissions.jsonl\n M tools/daily.py"
+    with pytest.raises(daily.Stop, match="tools/daily.py"):
+        daily.git_preflight()                                                  # 程式碼有改動照樣擋
+
+
+def test_produce_uploads_with_time_after_run(env, monkeypatch):
+    """10/29 00:25：用工作開始時間上傳，早於 run_completed_at，提交前重驗判「晚於現在」擋下。"""
+    (env["market"] / "daily" / "20261023.json").write_text(DAY_1023, encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(daily, "upload", lambda now, *a, **k: seen.append(now) or 0)
+    daily.produce(at(10, 26, 19, 45), **env["kw"])
+    assert seen == [at(10, 27, 8, 0)]                                          # env 的 clock_now，不是工作開始的 19:45
