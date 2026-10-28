@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT))
 
 from core.ops import clock  # noqa: E402
 from core.dplan.build import DayContext, build_dplan, official_shares, prev_nav  # noqa: E402
+from core.dplan.audit import audit_plan, save_context  # noqa: E402
 from core.dplan.validator import REJECT, WARN, is_submittable, validate  # noqa: E402
 from core.ledger.api import load_secrets  # noqa: E402
 from core.ledger.settlement import LiveLedger, SimLedger  # noqa: E402
@@ -193,7 +194,7 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
                             alerts=llm_alerts, client=llm_client, news_until=news_until)
     calibration = json.loads((out_dir / "calibration.json").read_text(encoding="utf-8"))
 
-    nav = ctx_cash + sum(n * prev_close[t] for t, n in holdings.items())
+    nav = settled.record.get("official_nav") or (ctx_cash + sum(n * prev_close[t] for t, n in holdings.items()))
     params = load_params()
     dsr = settled.days_since_rebalance
     rebalance_day = dsr is None or dsr + 1 >= params.rebalance_every
@@ -232,14 +233,19 @@ def run_day(trade_date, use_llm=False, simulate=False, snaps=None, quiet=False, 
                      market=market_facts(history), calibration=calibration,
                      theme_note=f"委託後持股中科技類（電子 8 產業）占股票部位（不含現金）{tp.theme['after']:.0%}，符合說明書「以科技成長股為主」。",
                      model_version=yaml.safe_load((ROOT / "config" / "models.yaml").read_text(encoding="utf-8"))["llm"]["model"],
-                     code_version=code_version(), run_started_at=started)
+                     code_version=code_version(), run_started_at=started, reference_nav=nav)
     ctx.run_completed_at = timestamps[1] if timestamps else now_ts()
     plan = build_dplan(ctx)
     path = out_dir / f"D-Plan_{ctx.team_id}_{trade_date}.json"
     path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    findings = validate(plan, str(SCHEMA), path=str(path), holdings=holdings, prev_holdings=list(holdings),
-                        prev_nav=prev_nav(ctx), prev_close=prev_close, cash=ctx_cash, compliance=True)
+    context = {"state": {"holdings": holdings, "prev_holdings": list(holdings), "prev_nav": prev_nav(ctx),
+                         "prev_close": prev_close, "cash": ctx_cash}, "as_of": as_of,
+               "ledger_source": settled.record.get("source"),
+               "benchmarks": benchmarks if isinstance(benchmarks, dict) else None,
+               "vetoed": [t for t, a in signals.event_adjust.items() if a.action == "veto"]}
+    save_context(path, context)
+    findings = audit_plan(plan, context, path)
     (out_dir / "findings.json").write_text(json.dumps([vars(f) for f in findings], ensure_ascii=False, indent=2), encoding="utf-8")
     ok = is_submittable(findings)
 
@@ -285,7 +291,10 @@ def main():
     ap.add_argument("--state", default=str(SIM_LEDGER), help="--simulate 的模擬結算帳本路徑")
     ap.add_argument("--fresh", action="store_true", help="--simulate 前清空模擬帳本，從全現金開始")
     ap.add_argument("--data", choices=("market", "research"), default="market", help="資料來源（預設 Part A 正式資料層）")
+    ap.add_argument("--out-dir", help="單日產物目錄（本機驗證可用 logs/smoke/<名稱>；不指定提交版本、不上傳）")
     args = ap.parse_args()
+    if args.out_dir and args.start:
+        ap.error("--out-dir 只適用單日 --date，不可與 --start 合用")
     ledger = None
     if args.simulate:
         ledger = SimLedger(Path(args.state))
@@ -297,7 +306,8 @@ def main():
         todo = [d for d in dates if d >= args.start][:args.days]
     else:
         todo = [args.date]
-    results = [run_day(d, args.llm, args.simulate, snaps, quiet=len(todo) > 1, ledger=ledger, news_until=args.news_until)
+    results = [run_day(d, args.llm, args.simulate, snaps, quiet=len(todo) > 1, ledger=ledger,
+                       news_until=args.news_until, out_dir=args.out_dir)
                for d in todo]
     if len(todo) > 1:
         for r in results:

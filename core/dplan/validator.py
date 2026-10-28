@@ -17,7 +17,10 @@
 """
 
 import json
+import math
 import re
+from collections import Counter
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import yaml
@@ -47,14 +50,24 @@ def _ids(plan, layer):
 
 def check_schema(plan, schema_path):
     """L1 結構層。"""
+    def nonfinite(obj):
+        if isinstance(obj, float):
+            return not math.isfinite(obj)
+        if isinstance(obj, dict):
+            return any(nonfinite(v) for v in obj.values())
+        if isinstance(obj, list):
+            return any(nonfinite(v) for v in obj)
+        return False
+    if nonfinite(plan):
+        return [Finding("L1", REJECT, "JSON 不允許 NaN 或 Infinity")]
     try:
         import jsonschema
     except ImportError:
         return [Finding("L1", SKIP, "jsonschema 未安裝，結構層未驗證")]
     schema = json.loads(Path(schema_path).read_text(encoding="utf-8"))
-    validator = jsonschema.Draft202012Validator(schema)
+    validator = jsonschema.Draft202012Validator(schema, format_checker=jsonschema.FormatChecker())
     out = []
-    for err in sorted(validator.iter_errors(plan), key=lambda e: list(e.path)):
+    for err in sorted(validator.iter_errors(plan), key=lambda e: tuple(map(str, e.path))):
         loc = "/".join(str(p) for p in err.path) or "(root)"
         out.append(Finding("L1", REJECT, "{}: {}".format(loc, err.message)))
     return out
@@ -174,6 +187,10 @@ def check_coverage(plan, prev_holdings):
     if prev_holdings is None:
         return [Finding("C-COV", SKIP, "未提供前日持股，覆蓋完整性未驗證")]
     out = []
+    for layer in ("decisions", "no_trade_decisions", "orders"):
+        for ticker, count in Counter(x["ticker"] for x in plan.get(layer, [])).items():
+            if count > 1:
+                out.append(Finding("C-DUP", REJECT, f"{layer}: {ticker} 重複 {count} 次"))
     traded = {d["ticker"] for d in plan.get("decisions", [])}
     held = {n["ticker"] for n in plan.get("no_trade_decisions", [])}
     for dup in sorted(traded & held):
@@ -181,6 +198,8 @@ def check_coverage(plan, prev_holdings):
                            "{} 同時出現在 decisions 與 no_trade_decisions".format(dup)))
     for missing in sorted(set(prev_holdings) - traded - held):
         out.append(Finding("C-COV", REJECT, "前日持股 {} 未交代（兩邊都沒有）".format(missing)))
+    for extra in sorted(held - set(prev_holdings)):
+        out.append(Finding("C-COV", REJECT, f"未持有 {extra} 卻列入 no_trade_decisions"))
     return out
 
 
@@ -196,6 +215,19 @@ def check_orders(plan, holdings, prev_nav, prev_close):
         return out
     target_w = {d["decision_id"]: (d["ticker"], d["target_weight"])
                 for d in plan.get("decisions", [])}
+    by_ref = Counter(o["decision_ref"] for o in plan.get("orders", []))
+    for d in plan.get("decisions", []):
+        if by_ref[d["decision_id"]] > 1:
+            out.append(Finding("C-ORDER", REJECT, f"{d['decision_id']} 必須恰好對應一筆委託"))
+        tk = d["ticker"]
+        if prev_nav and prev_close and tk in prev_close:
+            have = holdings.get(tk, 0)
+            want = int(d["target_weight"] * prev_nav / prev_close[tk] // 1000) * 1000
+            expected = "BUY" if have == 0 and want > 0 else "SELL_ALL" if have > 0 and want == 0 else \
+                "ADD" if want > have else "TRIM" if 0 < want < have else None
+            if d["action"] != expected:
+                out.append(Finding("C-ACTION", REJECT,
+                                   f"{tk} action={d['action']}，持股 {have} → {want} 應為 {expected or '不交易'}"))
     for o in plan.get("orders", []):
         tk = o["ticker"]
         have = holdings.get(tk, 0)
@@ -203,9 +235,13 @@ def check_orders(plan, holdings, prev_nav, prev_close):
             out.append(Finding("C13", REJECT,
                                "{} 賣出 {} 股 > 實際持有 {} 股".format(tk, o["shares"], have)))
         ref = target_w.get(o.get("decision_ref"))
+        if ref and ref[0] != tk:
+            out.append(Finding("C-ORDER", REJECT, f"{tk} 委託引用了 {ref[0]} 的決策"))
         if ref and prev_nav and prev_close and tk in prev_close:
             want = int(ref[1] * prev_nav / prev_close[tk] // 1000) * 1000
             delta = want - have
+            if delta == 0 or o["side"] != ("BUY" if delta > 0 else "SELL"):
+                out.append(Finding("C-SIDE", REJECT, f"{tk} 委託方向與官方公式差額 {delta} 不一致"))
             if abs(delta) != o["shares"]:
                 out.append(Finding("C2", WARN,
                                    "{} 委託 {} 股，官方公式推導為 {} 股"
@@ -262,6 +298,9 @@ def check_compliance(plan, holdings, prev_nav, prev_close, cash):
     if holdings is None or not prev_close or not prev_nav or cash is None:
         return [Finding("C-BIZ", SKIP, "未提供持股/前收/淨值/現金，業務規則未驗證")]
     rules = _compliance_rules()
+    needed = set(holdings) | {o["ticker"] for o in plan.get("orders", [])}
+    if any(t not in prev_close or not math.isfinite(prev_close[t]) or prev_close[t] <= 0 for t in needed):
+        return [Finding("C-BIZ", SKIP, "持股或委託標的缺少有效前收，業務規則未驗證")]
     fee, tax = rules["trading"]["fee_rate"], rules["trading"]["tax_rate"]
     after, cash_after, bought = dict(holdings), cash, set()
     for o in plan.get("orders", []):
@@ -283,19 +322,64 @@ def check_compliance(plan, holdings, prev_nav, prev_close, cash):
     if not lo <= len(after) <= hi:
         out.append(Finding("C-CNT", WARN, "委託後持股 {} 檔，須介於 {}–{} 檔".format(len(after), lo, hi)))
     caps = {str(k): v for k, v in rules["weights"]["exceptions"].items()}
+    nav_after = cash_after + sum(n * prev_close[t] for t, n in after.items())
+    if nav_after <= 0:
+        return out + [Finding("C-NAV", REJECT, "委託後可交易淨值必須為正")]
     for t, n in sorted(after.items()):
         if t not in prev_close:
             out.append(Finding("C-WGT", SKIP, "{} 缺前收，權重未驗證".format(t)))
             continue
-        w, cap = n * prev_close[t] / prev_nav, caps.get(t, rules["weights"]["default_max"])
+        w, cap = n * prev_close[t] / nav_after, caps.get(t, rules["weights"]["default_max"])
         if w > cap:
             why = ("加碼造成，當日即記警告" if t in bought else
                    "價格波動造成，{} 個交易日內須減碼".format(rules["weights"]["breach_grace_days_price_drift"]))
             out.append(Finding("C-WGT", WARN, "{} 委託後權重 {:.2%} 超過上限 {:.0%}（{}）".format(t, w, cap, why)))
-    pct = cash_after / prev_nav
+    pct = cash_after / nav_after
     if not rules["cash"]["min_pct"] <= pct <= rules["cash"]["max_pct"]:
         out.append(Finding("C-CASH", WARN, "委託後現金估 {:.2%}，須介於 {:.0%}–{:.0%}".format(
             pct, rules["cash"]["min_pct"], rules["cash"]["max_pct"])))
+    return out
+
+
+def check_state(plan, holdings, prev_nav, prev_close, cash):
+    """需要的外部狀態不能缺價、非有限數、負持股；不可默默用 0 元估算委託。"""
+    if holdings is None or prev_close is None or prev_nav is None or cash is None:
+        return [Finding("C-STATE", SKIP, "缺少持股/前收/淨值/現金，完整語意檢查未完成")]
+    finite = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    out = []
+    if not finite(prev_nav) or prev_nav <= 0 or not finite(cash) or cash < 0:
+        out.append(Finding("C-STATE", REJECT, "淨值須為有限正數，現金須為有限非負數"))
+    for t, n in holdings.items():
+        if not finite(n) or n < 0 or int(n) != n:
+            out.append(Finding("C-STATE", REJECT, f"{t} 持股不是非負整數"))
+    involved = set(holdings) | {d["ticker"] for d in plan["decisions"]} | {o["ticker"] for o in plan["orders"]}
+    for t in sorted(involved):
+        px = prev_close.get(t)
+        if not finite(px) or px <= 0:
+            out.append(Finding("C-STATE", REJECT, f"{t} 缺少有效前收（不可用 0 估價）"))
+    return out
+
+
+def check_times(plan):
+    """檢查真實日期、執行順序、來源時點，不只比字串格式。"""
+    out = []
+    try:
+        date.fromisoformat(plan["trade_date"])
+        meta = plan["agent_metadata"]
+        start = datetime.fromisoformat(meta["run_started_at"])
+        done = datetime.fromisoformat(meta["run_completed_at"])
+        times = [start, done] + [datetime.fromisoformat(s["content_as_of"]) for s in plan["sources"]]
+        if any(t.utcoffset() != timedelta(hours=8) for t in times):
+            out.append(Finding("C-TIME", REJECT, "時間必須含台北時區 +08:00"))
+        if start > done:
+            out.append(Finding("C-TIME", REJECT, "執行開始晚於完成時間"))
+        if any(t > done for t in times[2:]):
+            out.append(Finding("C-TIME", REJECT, "來源內容時點晚於 Agent 完成時間"))
+    except (ValueError, TypeError):
+        out.append(Finding("C-TIME", REJECT, "日期或時間無效"))
+    lo, hi = plan["market_view"]["posture"]["target_cash_pct_range"]
+    if lo > hi:
+        out.append(Finding("C9", REJECT, "宣告現金區間下限大於上限"))
     return out
 
 
@@ -316,6 +400,13 @@ def validate(plan, schema_path, path=None, holdings=None, prev_holdings=None,
     官方正例是縮小比例的示範檔（3 檔持股），不適用業務規則，所以預設不開；每日執行一律要開。"""
     findings = []
     findings += check_schema(plan, schema_path)
+    if any(f.level in (REJECT, SKIP) for f in findings):
+        return findings       # 結構不合法時不索引語意欄位，回報錯誤而非崩潰
+    findings += check_times(plan)
+    state_findings = check_state(plan, holdings, prev_nav, prev_close, cash)
+    findings += state_findings
+    if any(f.level == REJECT for f in state_findings):
+        return findings
     findings += check_id_sequence(plan)
     findings += check_reference_chain(plan)
     findings += check_funding_for(plan)
@@ -331,3 +422,8 @@ def validate(plan, schema_path, path=None, holdings=None, prev_holdings=None,
 
 def is_submittable(findings):
     return not any(f.level == REJECT for f in findings)
+
+
+def is_clean(findings):
+    """本地正式執行標準：拒收、警告或未驗證項目一律不算完整通過。"""
+    return not any(f.level in (REJECT, WARN, SKIP) for f in findings)

@@ -19,12 +19,18 @@ python tools/validate_dplan.py tests/golden/D-Plan_TEAM_042_2026-10-27.json \
 # 黃金案例測試（官方正例必過、反例必擋）
 python -m pytest tests/ -q
 
+# 對新產物作完整離線重驗（需同目錄的 validation_state.json；不提交）
+python tools/validate_dplan.py <D-Plan.json> --audit
+
 # 產生 ETF 投資策略說明文件（需先在 config/secrets.env 填入 ANTHROPIC_API_KEY）
 python tools/gen_prospectus.py --dry-run   # 只看 prompt
 python tools/gen_prospectus.py             # 產出 logs/prospectus/submission.docx
 ```
 
 ---
+
+D-Plan 正式提交僅由拒收錯誤阻止；警告與未驗證項目會保留並通知，不阻止上傳。上傳前仍重新推導最終持倉。
+完整檢查範圍、資料需求與驗證限制見 [D-Plan 正確性檢查](docs/dplan_correctness.md)。
 
 ## 一、Agent 投資策略核心
 

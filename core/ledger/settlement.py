@@ -76,10 +76,11 @@ class LiveLedger:
         try:
             api = self.fetch(trade_date, snap.date)
         except DataPackError as exc:
-            alerts.append(f"沒有可用的資料包，當天零交易：{exc}")
             if prev is None:                                  # 開賽首日之前沒有任何委託：全現金是確定的
                 holdings, cash, source = {}, self.initial_cash, "initial"
+                alerts.append(f"沒有可用的資料包，僅有初始全現金估計，尚未通過正式提交認證：{exc}")
             else:
+                alerts.append(f"沒有可用的資料包，當天零交易：{exc}")
                 orders = []
                 plan = next(prev_dir.glob("D-Plan_*.json"), None)
                 if plan:
@@ -107,7 +108,7 @@ class LiveLedger:
             recon = reconcile({"cash": derived, "nav": d_nav}, {"cash": api["cash"], "nav": api["nav"]})
             alerts += recon["alerts"]
             raw = api["raw"]
-            rec.update(source="datapack", cash_source=cash_source,
+            rec.update(source="datapack", cash_source=cash_source, official_nav=api["nav"],
                        datapack={"path": api["path"], "generated_at": api["generated_at"], "as_of": api["as_of"],
                                  "prev_day_orders": raw.get("prev_day_orders"), "compliance": raw.get("compliance")},
                        fills=book.fills(base_h, holdings) if prev else {}, reconcile=recon)
