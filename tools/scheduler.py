@@ -10,6 +10,8 @@
 - 每個工作一天最多跑一次；狀態記在 data/scheduler/state.json（重啟不會重跑）
 - 輸出逐行寫到 data/scheduler/<日期>.log，也印到 stdout（docker logs 看得到）
 - 工作逾時 60 分鐘強制結束；notify_on_failure 的工作結束碼非 0 時代為推播
+- 每 5 分鐘 ping 一次 HEALTHCHECK_URL（.env，healthchecks.io）：執行機斷網、當機、排程卡住時，
+  推播本身也送不出去，改由外部服務「收不到 ping」就告警（deploy/README.md「外部監控」）
 """
 
 import argparse
@@ -22,6 +24,7 @@ import time as _time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import requests
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +36,7 @@ SCHEDULE = ROOT / "deploy" / "schedule.yaml"
 STATE_DIR = ROOT / "data" / "scheduler"
 TIMEOUT = 60 * 60
 TICK = 20
+PING_EVERY = 5 * 60
 _stop = False
 
 
@@ -112,6 +116,18 @@ def tick(jobs, now, state, state_dir=STATE_DIR, runner=run_job) -> list[str]:
     return handled
 
 
+def ping(url=None, get=requests.get) -> bool:
+    """外部心跳。沒設定就略過；失敗（例如正好斷網）不重試、不推播：漏掉 ping 本身就是外部服務要抓的訊號。"""
+    url = url if url is not None else os.environ.get("HEALTHCHECK_URL", "")
+    if not url:
+        return False
+    try:
+        get(url, timeout=10)
+        return True
+    except requests.RequestException:
+        return False
+
+
 def _handle_stop(*_):
     global _stop
     _stop = True
@@ -142,7 +158,11 @@ def main(argv=None):
     nxt = ", ".join(f"{j['at']} {j['name']}" for j in jobs)
     _log(f"排程啟動（模式 {mode}）：{nxt}")
     notify.send(f"執行機排程已啟動 {clock.now_ts()}（模式 {mode}）\n" + "\n".join(f"{j['at']} {j['name']}" for j in jobs))
+    last_ping = None
     while not _stop:
+        if last_ping is None or _time.monotonic() - last_ping >= PING_EVERY:   # 放在迴圈裡：工作卡住時也停止 ping
+            ping()
+            last_ping = _time.monotonic()
         try:
             tick(jobs, clock.now(), load_state())
         except Exception as exc:  # noqa: BLE001 — 排程本身絕不能死

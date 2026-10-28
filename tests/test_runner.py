@@ -570,6 +570,67 @@ def test_heartbeat(env, cal):
     assert "2026-10-27（正式" in env["sent"][-1][0]                                 # 10/26 中午：今晚產出第一份正式
 
 
+# ---------------------------------------------------------------- 外部監控（執行機斷網時也能告警）
+
+
+import watchdog  # noqa: E402
+
+
+def test_ping(monkeypatch):
+    calls = []
+    monkeypatch.delenv("HEALTHCHECK_URL", raising=False)
+    assert scheduler.ping(get=lambda url, timeout: calls.append(url)) is False and calls == []   # 沒設定就略過
+    assert scheduler.ping("https://hc.example/abc", get=lambda url, timeout: calls.append((url, timeout))) is True
+    assert calls == [("https://hc.example/abc", 10)]
+
+    def down(url, timeout):
+        raise requests.ConnectionError("Failed to resolve")
+    assert scheduler.ping("https://hc.example/abc", get=down) is False      # 斷網：不丟例外，排程照跑
+
+
+def test_publish_outside_repo_returns_error(produced):
+    runs = produced["runs"]
+    submit.upload("2026-10-27", runs, now=at(10, 27, 7, 24))
+    assert submit.publish("2026-10-27", "x", runs)                            # 不在 repo 裡：回傳錯誤，不丟例外
+    assert submit.publish("2026-10-28", "x", runs) is None                    # 沒有上傳紀錄：不 commit
+
+
+def test_upload_step_publishes_record(produced, monkeypatch, cal):
+    runs, sent = produced["runs"], produced["sent"]
+    pushed = []
+    monkeypatch.setattr(submit, "publish", lambda t, message, runs: pushed.append((t, message)) or None)
+    assert daily.upload(at(10, 27, 7, 24), runs, cal_root=cal) == 0 and pushed == []          # 預設不碰 git（測試、--no-git）
+    assert daily.upload(at(10, 27, 8, 10), runs, cal_root=cal, use_git=True) == 0
+    assert pushed == [("2026-10-27", "[upload] 2026-10-27 上傳紀錄")]                       # 已上傳：補推之前沒推上去的紀錄
+
+    monkeypatch.setattr(submit, "publish", lambda t, message, runs: "git push 失敗：Could not resolve host")
+    (runs / "2026-10-27" / "submissions.jsonl").unlink()
+    assert daily.upload(at(10, 27, 8, 11), runs, cal_root=cal, use_git=True) == 0             # push 失敗不影響上傳
+    assert "上傳紀錄 push 失敗" in sent[-1][0]
+
+
+def test_watchdog(produced, cal):
+    runs, alerts = produced["runs"], []
+    kw = dict(runs=runs, cal_root=cal, send=alerts.append)
+    assert "沒有上傳紀錄" in watchdog.check("2026-10-27", runs)
+    assert watchdog.main(["--date", "2026-10-27"], **kw) == 1 and "08:55 截止" in alerts[-1]
+    submit.upload("2026-10-27", runs, now=at(10, 27, 7, 24))
+    assert watchdog.check("2026-10-27", runs) is None
+    assert watchdog.main(["--date", "2026-10-27"], **kw) == 0
+    assert "SUBMIT.json" in watchdog.check("2026-10-28", runs)              # 執行機沒產出（或斷網推不上來）
+    assert watchdog.main(["--date", "2026-11-01"], **kw) == 0               # 週日不檢查
+    assert watchdog.main(["--date", "2026-10-26"], **kw) == 0               # 開賽前不檢查
+    assert len(alerts) == 1
+
+
+def test_watchdog_calendar_unavailable_checks_weekdays(monkeypatch):
+    def broken(d, **kw):
+        raise calendar.CalendarError("openapi 連不上")
+    monkeypatch.setattr(watchdog.calendar, "is_trading_day", broken)
+    assert watchdog.is_trading_day(date(2026, 10, 28))[0] is True           # 寧可誤報也不漏報
+    assert watchdog.is_trading_day(date(2026, 11, 1))[0] is False
+
+
 @pytest.mark.parametrize("code", ["C1b", "C2", "C9", "C-UNIV", "C-CNT", "C-WGT", "C-CASH",
                                   "A-NAV", "A-GROUP", "A-THEME", "A-EVENT", "A-AS"])
 def test_warning_still_uploads_and_notifies(produced, monkeypatch, cal, code):
@@ -598,3 +659,30 @@ def test_reject_still_stops_before_backend(produced, monkeypatch, cal):
     assert daily.upload(at(10, 27, 7, 24), produced["runs"], cal_root=cal) == 2
     assert produced["backend"].posted == []
     assert "停止上傳" in produced["sent"][-1][0]
+
+
+def test_preflight_ignores_runner_logs(monkeypatch):
+    """10/28：盤前改版 commit 了當日資料夾，之後追加的上傳紀錄讓工作目錄「不乾淨」，擋了整晚的產出。"""
+    status = {"out": ""}
+
+    def fake_git(*args, check=True):
+        if args[0] == "branch":
+            return "main"
+        if args[0] == "status":
+            return status["out"]
+        return ""
+    monkeypatch.setattr(daily, "git", fake_git)
+    status["out"] = "M logs/runs/2026-10-28/submissions.jsonl"                 # git() 會 strip：第一行開頭空白被吃掉
+    daily.git_preflight()
+    status["out"] = "M logs/runs/2026-10-28/submissions.jsonl\n M tools/daily.py"
+    with pytest.raises(daily.Stop, match="tools/daily.py"):
+        daily.git_preflight()                                                  # 程式碼有改動照樣擋
+
+
+def test_produce_uploads_with_time_after_run(env, monkeypatch):
+    """10/29 00:25：用工作開始時間上傳，早於 run_completed_at，提交前重驗判「晚於現在」擋下。"""
+    (env["market"] / "daily" / "20261023.json").write_text(DAY_1023, encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(daily, "upload", lambda now, *a, **k: seen.append(now) or 0)
+    daily.produce(at(10, 26, 19, 45), **env["kw"])
+    assert seen == [at(10, 27, 8, 0)]                                          # env 的 clock_now，不是工作開始的 19:45

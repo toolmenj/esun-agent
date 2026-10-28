@@ -97,7 +97,9 @@ def git_preflight(pull=True):
     branch = git("branch", "--show-current")
     if branch != "main":
         raise Stop(f"執行機不在 main（目前 {branch}）：正式 D-Plan 只能用 main 產出")
-    dirty = git("status", "--porcelain", "--untracked-files=no")
+    # logs/ 是執行機自己寫的紀錄，不是程式碼，不影響 code_version：不擋產出（10/28 盤前改版後追加的上傳紀錄擋了整晚）
+    dirty = "\n".join(x for x in git("status", "--porcelain", "--untracked-files=no").splitlines()
+                      if not x.split(None, 1)[-1].startswith("logs/"))
     if dirty:
         raise Stop(f"執行機工作目錄有未提交的改動，code_version 會對不上，停止產出：\n{dirty[:300]}")
     if pull:
@@ -276,7 +278,8 @@ def produce(now: datetime, *, rehearsal=None, force=False, use_git=True, date_ov
             + (f"\n紀錄 push 失敗（不影響上傳）：{push_err}" if push_err else ""))
     notify.send(text, day / ptr["file"])
     log(text)
-    up = upload(now, runs, target=t, rehearsal=rehearsal, log=log)
+    # 用產出完成後的時間：now 是工作開始時間，早於 D-Plan 的 run_completed_at，提交前重驗會判「晚於現在」擋下（10/29 00:25）
+    up = upload(clock_now(), runs, target=t, rehearsal=rehearsal, log=log, use_git=use_git and not rehearsal)
     return max(1 if warns or push_err else 0, up)
 
 
@@ -318,10 +321,11 @@ def recheck(now: datetime, *, rehearsal=None, use_git=True, cal_root=None, runs=
         return 1
 
 
-def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=None, log=print) -> int:
+def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=None, log=print, use_git=False) -> int:
     """自動上傳（#46）：指定的版本還沒上傳過、且在繳交窗口內就上傳；失敗推播檔案請人手動上傳。
     只有正式模式上傳。演練不上傳：平台的演練窗口只收開賽首日（10/27）的檔案，
-    演練產出的 10/26 等日期上傳必被拒，失敗推播會叫人手動上傳一個不該傳的檔案。"""
+    演練產出的 10/26 等日期上傳必被拒，失敗推播會叫人手動上傳一個不該傳的檔案。
+    use_git：上傳紀錄 push 到 main（含之前沒推上去的），給 GitHub 巡檢看（tools/watchdog.py）。"""
     if target is None:
         d = target_date(now, cal_root)
         if d is None:
@@ -334,7 +338,11 @@ def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=No
         log(f"{t} 是演練，不自動上傳（平台只收正式交易日的檔案）")
         return 0
     ptr = submit.ready(t, runs)
-    if ptr is None or submit.uploaded(t, runs):
+    if ptr is None:
+        return 0
+    if submit.uploaded(t, runs):
+        if use_git and (err := submit.publish(t, f"[upload] {t} 上傳紀錄", runs)):
+            log(f"上傳紀錄 push 失敗：{err}")
         return 0
     opened, closes = submit.window(t)
     if not opened <= now < closes:
@@ -362,6 +370,8 @@ def upload(now: datetime, runs=RUNS, *, target=None, rehearsal=None, cal_root=No
            + ("\n平台檢核有問題，請到後台「文件繳交」頁查看" if flagged else ""))
     if local_warns:
         msg += "\n本地檢查提醒（不阻止上傳）：\n" + "\n".join(local_warns)
+    if use_git and (err := submit.publish(t, f"[upload] {t} 已自動上傳（版本 {rec['version']}，收件編號 {rec['submission_id']}）", runs)):
+        msg += f"\n上傳紀錄 push 失敗（不影響上傳，GitHub 巡檢可能誤報）：{err}"
     notify.send(msg)
     log(msg)
     return 1 if flagged else 0
@@ -450,7 +460,7 @@ def main(argv=None):
         reh = is_rehearsal(now.date().isoformat(), mode)
         runs = REHEARSAL if reh else RUNS
         if args.step == "upload":
-            return upload(now, runs, rehearsal=rehearsal)
+            return upload(now, runs, rehearsal=rehearsal, use_git=not args.no_git)
         return (remind if args.step == "remind" else escalate)(now, runs, rehearsal=reh)
     except Stop as exc:
         if exc.code:

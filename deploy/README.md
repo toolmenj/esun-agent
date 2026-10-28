@@ -109,6 +109,23 @@ bash deploy/status.sh      # 排程是否在跑、今天各工作狀態、最近
 **容器重啟後**：容器沒有 systemd，排程不會自己起來，要再執行一次 `bash deploy/start.sh`（錯過的工作會在時限內補跑）。
 每天 12:00 的心跳就是用來發現這件事：沒收到就登入檢查。
 
+### 外部監控（執行機斷網時也會告警）
+
+10/27 執行機從清晨斷網到 08:55：自動上傳、所有 Telegram 推播都送不出去，沒有人被通知。
+執行機自己發的告警擋不住這種事，所以另外有兩層「收不到消息就叫人」的監控，都不在執行機上：
+
+1. **healthchecks.io 心跳**（斷網、當機、排程卡住 → 約 35 分鐘內告警）
+   - 到 https://healthchecks.io 註冊（免費），New Check：Period **5 分鐘**、Grace **30 分鐘**
+     （產出一次 1–2 分鐘、工作逾時 60 分鐘，排程跑工作時不會 ping）
+   - Integrations 加 Telegram（和全隊的群組）與 Email
+   - 把 ping 網址填進 `.env` 的 `HEALTHCHECK_URL`，再 `bash deploy/stop.sh && bash deploy/start.sh`
+2. **GitHub 交易日巡檢**（`.github/workflows/watchdog.yml` → `tools/watchdog.py`，台北 07:45、08:25）
+   - 檢查 main 上今天有沒有 `SUBMIT.json` 和對應 hash 的上傳紀錄；沒有就推播 Telegram，並讓 workflow 失敗（GitHub 寄信）
+   - repo → Settings → Secrets and variables → Actions：新增 `TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID`（和 `.env` 相同）
+   - 執行機上傳後自動 push 上傳紀錄；人工上傳後的 `python -m core.dplan.submit <日期> --record` 也會 push。
+     沒 push 上去的紀錄，下一次 upload 工作（07:24、08:10）會補推
+   - 手動測試：Actions → 執行機巡檢 → Run workflow（可填日期）
+
 ## 規則（協作規範）
 
 - 這台是唯一的執行機：其他人不得執行 `tools/daily.py`（正式模式）或提交
