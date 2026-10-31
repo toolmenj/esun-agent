@@ -1,0 +1,40 @@
+{
+ "trade_date": "2026-11-02",
+ "as_of": "2026-10-30",
+ "submittable": true,
+ "rebalance_day": false,
+ "decisions": 0,
+ "orders": 0,
+ "no_trade": 22,
+ "findings": [
+  "WARN[A-GROUP] 最終持倉 台塑集團 合計 15.035% 超過 15%"
+ ],
+ "calibration": {
+  "method": "ml_self_calibrated",
+  "mode": "failsafe",
+  "weights": {
+   "純高波動": 1.0
+  }
+ },
+ "active_share": {
+  "min": 0.607,
+  "worst_etf": "00984A",
+  "swaps": [],
+  "error": null
+ },
+ "tech_share": 0.8371,
+ "ledger": "datapack",
+ "alerts": [],
+ "dplan_path": "/home/jetson/workspaces/esun-agent/logs/runs/2026-11-02/versions/0720/D-Plan_TEAM_11105_2026-11-02.json",
+ "snapshot_hash": "sha256:b3b75e7a696efc3b3f8dc81f51decf058240d6d3f574b139da6c52d9476c57f7",
+ "code_version": "git:17c39c6",
+ "run_started_at": "2026-11-01T07:20:08+08:00",
+ "run_completed_at": "2026-11-01T07:21:18+08:00",
+ "news": 319,
+ "news_until": null,
+ "event_adjust": {},
+ "use_llm": true,
+ "benchmarks_day": "2026-11-01",
+ "version": "0720",
+ "rehearsal": false
+}
