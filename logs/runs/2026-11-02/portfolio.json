@@ -10,6 +10,8 @@
  },
  "rebalance_suppressed": null,
  "target": null,
- "trade": {},
+ "trade": {
+  "3374": 0.0
+ },
  "precheck": []
 }
