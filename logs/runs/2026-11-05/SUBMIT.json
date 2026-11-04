@@ -1,0 +1,13 @@
+{
+ "trade_date": "2026-11-05",
+ "file": "D-Plan_TEAM_11105_2026-11-05.json",
+ "version": "1945",
+ "sha256": "faeceaa8a28bcceab5aee54683cd502542a0cc33de39320cc2287140abbd4972",
+ "prepared_at": "2026-11-04T19:45:42+08:00",
+ "warnings": [],
+ "window": [
+  "2026-11-04T19:30:00+08:00",
+  "2026-11-05T08:55:00+08:00"
+ ],
+ "upload_slot": "07:30–08:30"
+}

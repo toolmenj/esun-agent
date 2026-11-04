@@ -1,0 +1,15 @@
+{
+ "rebalance_day": false,
+ "days_since_rebalance": 1,
+ "groups": {
+  "after": {
+   "台塑集團": 0.097561
+  },
+  "cap": 0.15,
+  "trimmed": []
+ },
+ "rebalance_suppressed": null,
+ "target": null,
+ "trade": {},
+ "precheck": []
+}
