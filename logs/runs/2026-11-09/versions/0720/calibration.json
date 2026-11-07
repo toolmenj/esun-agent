@@ -1,0 +1,20 @@
+{
+  "date": "2026-11-06",
+  "method": "ml_self_calibrated",
+  "failsafe": "pure_vol",
+  "methods": [
+    "LightGBM",
+    "Ridge",
+    "純高波動"
+  ],
+  "mode": "failsafe",
+  "ic": {
+    "LightGBM": -0.0511,
+    "Ridge": -0.1453,
+    "純高波動": -0.0099
+  },
+  "weights": {
+    "純高波動": 1.0
+  },
+  "n_eval_dates": 20
+}
