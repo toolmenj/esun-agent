@@ -1,0 +1,15 @@
+{
+ "trade_date": "2026-11-13",
+ "file": "D-Plan_TEAM_11105_2026-11-13.json",
+ "version": "1945",
+ "sha256": "ab40de4992234f2d3cea2096815949d2704a7b60d7511eb6fe966a39d5c093f9",
+ "prepared_at": "2026-11-12T19:45:23+08:00",
+ "warnings": [
+  "LLM 事件否決失敗，當天不做事件調整：AuthenticationError: Error code: 401 - {'type': 'error', 'error': {'type': 'authentication_error', 'message': 'invalid x-api-key'}, 'request_id': 'req_011CgxyeJtdRXCXtcW62XjvF'}"
+ ],
+ "window": [
+  "2026-11-12T19:30:00+08:00",
+  "2026-11-13T08:55:00+08:00"
+ ],
+ "upload_slot": "07:30–08:30"
+}
