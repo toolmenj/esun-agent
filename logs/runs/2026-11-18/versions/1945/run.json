@@ -1,0 +1,42 @@
+{
+ "trade_date": "2026-11-18",
+ "as_of": "2026-11-17",
+ "submittable": true,
+ "rebalance_day": false,
+ "decisions": 0,
+ "orders": 0,
+ "no_trade": 22,
+ "findings": [],
+ "calibration": {
+  "method": "ml_self_calibrated",
+  "mode": "weighted",
+  "weights": {
+   "LightGBM": 0.0,
+   "Ridge": 0.0,
+   "純高波動": 1.0
+  }
+ },
+ "active_share": {
+  "min": 0.5207,
+  "worst_etf": "00984A",
+  "swaps": [],
+  "error": null
+ },
+ "tech_share": 0.8996,
+ "ledger": "datapack",
+ "alerts": [
+  "LLM 事件否決失敗，當天不做事件調整：AuthenticationError: Error code: 401 - {'type': 'error', 'error': {'type': 'authentication_error', 'message': 'invalid x-api-key'}, 'request_id': 'req_011Ch8Sh8bmCGPzmELmzaWUF'}"
+ ],
+ "dplan_path": "/home/jetson/workspaces/esun-agent/logs/runs/2026-11-18/versions/1945/D-Plan_TEAM_11105_2026-11-18.json",
+ "snapshot_hash": "sha256:2156ab5f07f76f16682a059356475957ce671f93d779b2d5bf2fb642d8aa901d",
+ "code_version": "git:445f584",
+ "run_started_at": "2026-11-17T19:45:15+08:00",
+ "run_completed_at": "2026-11-17T19:45:26+08:00",
+ "news": 272,
+ "news_until": null,
+ "event_adjust": {},
+ "use_llm": true,
+ "benchmarks_day": "2026-11-17",
+ "version": "1945",
+ "rehearsal": false
+}
