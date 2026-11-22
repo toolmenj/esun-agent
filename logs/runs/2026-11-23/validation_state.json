@@ -837,6 +837,8 @@
       }
     }
   },
-  "vetoed": [],
-  "dplan_sha256": "b8e1e9f1b80d0e1cff3d393ce748e6660508e43b591fbaaef08d3e9f9f3c2558"
+  "vetoed": [
+    "3491"
+  ],
+  "dplan_sha256": "c396872b30cec657d4c5b878a0d32644af830eeae71435d5ff7ffde84f02a5be"
 }
