@@ -6,8 +6,8 @@
  "cash_source": "datapack",
  "official_nav": 665631366.34,
  "datapack": {
-  "path": "/home/jetson/workspaces/esun-agent/data/datapack/auto20261123194512_DataPack_86_2026-11-24.json",
-  "generated_at": "2026-11-23T19:45:12.726489+08:00",
+  "path": "/home/jetson/workspaces/esun-agent/data/datapack/auto20261124072225_DataPack_86_2026-11-24.json",
+  "generated_at": "2026-11-24T07:22:25.465247+08:00",
   "as_of": "2026-11-23",
   "prev_day_orders": {
    "outcome": "executed",

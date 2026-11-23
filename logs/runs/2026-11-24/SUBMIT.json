@@ -1,9 +1,9 @@
 {
  "trade_date": "2026-11-24",
  "file": "D-Plan_TEAM_11105_2026-11-24.json",
- "version": "1945",
- "sha256": "70ef74947bad6b13e5e87d7c1bbad0cb6fd752a0ba9f577a35623a2493f06b5b",
- "prepared_at": "2026-11-23T19:46:52+08:00",
+ "version": "0722",
+ "sha256": "f6cfbb9c818fd2990cab4e6d3ac6feea64e15b05934a82fc9c40c3f21f036bca",
+ "prepared_at": "2026-11-24T07:24:51+08:00",
  "warnings": [],
  "window": [
   "2026-11-23T19:30:00+08:00",
