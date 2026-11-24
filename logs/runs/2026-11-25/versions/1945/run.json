@@ -1,0 +1,43 @@
+{
+ "trade_date": "2026-11-25",
+ "as_of": "2026-11-24",
+ "submittable": true,
+ "rebalance_day": false,
+ "decisions": 0,
+ "orders": 0,
+ "no_trade": 20,
+ "findings": [],
+ "calibration": {
+  "method": "ml_self_calibrated",
+  "mode": "weighted",
+  "weights": {
+   "LightGBM": 0.0,
+   "Ridge": 1.0,
+   "純高波動": 0.0
+  }
+ },
+ "active_share": {
+  "min": 0.4798,
+  "worst_etf": "00984A",
+  "swaps": [],
+  "error": null
+ },
+ "tech_share": 0.8969,
+ "ledger": "datapack",
+ "alerts": [],
+ "dplan_path": "/home/jetson/workspaces/esun-agent/logs/runs/2026-11-25/versions/1945/D-Plan_TEAM_11105_2026-11-25.json",
+ "snapshot_hash": "sha256:7df6775ac14f9493dfd041b505f2573943e7f5f1e7f936286a3588466764ec5c",
+ "code_version": "git:44e2cdd",
+ "run_started_at": "2026-11-24T19:45:27+08:00",
+ "run_completed_at": "2026-11-24T19:46:10+08:00",
+ "news": 157,
+ "news_until": null,
+ "event_adjust": {
+  "3081": "veto",
+  "3363": "veto"
+ },
+ "use_llm": true,
+ "benchmarks_day": "2026-11-24",
+ "version": "1945",
+ "rehearsal": false
+}

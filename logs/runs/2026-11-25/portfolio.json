@@ -1,0 +1,16 @@
+{
+ "rebalance_day": false,
+ "days_since_rebalance": 5,
+ "groups": {
+  "after": {
+   "台塑集團": 0.086816,
+   "聯電集團": 0.008558
+  },
+  "cap": 0.15,
+  "trimmed": []
+ },
+ "rebalance_suppressed": "初賽剩 3 個交易日（≤ 4），不再換目標組合",
+ "target": null,
+ "trade": {},
+ "precheck": []
+}
