@@ -11,6 +11,9 @@
  },
  "rebalance_suppressed": "初賽剩 3 個交易日（≤ 4），不再換目標組合",
  "target": null,
- "trade": {},
+ "trade": {
+  "3443": 0.0,
+  "3661": 0.008836032388663968
+ },
  "precheck": []
 }

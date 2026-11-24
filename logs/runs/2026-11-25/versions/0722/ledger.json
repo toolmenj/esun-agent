@@ -1,0 +1,71 @@
+{
+ "trade_date": "2026-11-25",
+ "as_of": "2026-11-24",
+ "prev_ledger": "2026-11-24",
+ "source": "datapack",
+ "cash_source": "datapack",
+ "official_nav": 725640563.16,
+ "datapack": {
+  "path": "/home/jetson/workspaces/esun-agent/data/datapack/auto20261125072225_DataPack_86_2026-11-25.json",
+  "generated_at": "2026-11-25T07:22:25.141125+08:00",
+  "as_of": "2026-11-24",
+  "prev_day_orders": {
+   "outcome": "executed",
+   "void_reasons": [],
+   "excluded_codes": []
+  },
+  "compliance": {
+   "violations": 0,
+   "notices": 0,
+   "incidents": []
+  }
+ },
+ "fills": {
+  "3363": -17000,
+  "3081": -35000,
+  "1303": -28000,
+  "2408": 20000
+ },
+ "reconcile": {
+  "status": "ok",
+  "checks": {
+   "cash": {
+    "derived": 114514563.17,
+    "official": 114514563.16,
+    "diff_pct": 0.0
+   },
+   "nav": {
+    "derived": 725640563.16,
+    "official": 725640563.16,
+    "diff_pct": 0.0
+   }
+  },
+  "alerts": []
+ },
+ "holdings": {
+  "1303": 253000,
+  "1815": 595000,
+  "2368": 78000,
+  "2408": 20000,
+  "3017": 26000,
+  "3105": 140000,
+  "3189": 12000,
+  "3324": 7000,
+  "3374": 155000,
+  "3443": 9000,
+  "4958": 15000,
+  "4979": 21000,
+  "4991": 21000,
+  "6147": 46000,
+  "6187": 8000,
+  "6274": 6000,
+  "6488": 11000,
+  "6510": 24000,
+  "7751": 6000,
+  "8358": 198000
+ },
+ "cash": 114514563.16,
+ "nav_prev_close": 725640563.16,
+ "days_since_rebalance": 5,
+ "alerts": []
+}
