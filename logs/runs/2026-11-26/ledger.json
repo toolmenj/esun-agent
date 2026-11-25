@@ -1,0 +1,78 @@
+{
+ "trade_date": "2026-11-26",
+ "as_of": "2026-11-25",
+ "prev_ledger": "2026-11-25",
+ "source": "datapack",
+ "cash_source": "datapack",
+ "official_nav": 684165280.76,
+ "datapack": {
+  "path": "/home/jetson/workspaces/esun-agent/data/datapack/auto20261125194521_DataPack_86_2026-11-26.json",
+  "generated_at": "2026-11-25T19:45:21.467918+08:00",
+  "as_of": "2026-11-25",
+  "prev_day_orders": {
+   "outcome": "executed",
+   "void_reasons": [],
+   "excluded_codes": []
+  },
+  "compliance": {
+   "violations": 0,
+   "notices": 1,
+   "incidents": [
+    {
+     "date": "2026-11-25",
+     "check_code": "single_stock_cap",
+     "status": "warn",
+     "message": "2368 權重 10.3177% 超過上限 10.0%，當日未加碼，僅提示不計次"
+    }
+   ]
+  }
+ },
+ "fills": {
+  "3443": -9000,
+  "3661": 1000
+ },
+ "reconcile": {
+  "status": "ok",
+  "checks": {
+   "cash": {
+    "derived": 156457281.02,
+    "official": 156457280.76,
+    "diff_pct": 0.0
+   },
+   "nav": {
+    "derived": 684165281.02,
+    "official": 684165280.76,
+    "diff_pct": 0.0
+   }
+  },
+  "alerts": []
+ },
+ "holdings": {
+  "1303": 253000,
+  "1815": 595000,
+  "2368": 78000,
+  "2408": 20000,
+  "3017": 26000,
+  "3105": 140000,
+  "3189": 12000,
+  "3324": 7000,
+  "3374": 155000,
+  "3661": 1000,
+  "4958": 15000,
+  "4979": 21000,
+  "4991": 21000,
+  "6147": 46000,
+  "6187": 8000,
+  "6274": 6000,
+  "6488": 11000,
+  "6510": 24000,
+  "7751": 6000,
+  "8358": 198000
+ },
+ "cash": 156457280.76,
+ "nav_prev_close": 684165280.76,
+ "days_since_rebalance": 6,
+ "alerts": [
+  "主辦方異常提示（2026-11-25 single_stock_cap）：2368 權重 10.3177% 超過上限 10.0%，當日未加碼，僅提示不計次"
+ ]
+}

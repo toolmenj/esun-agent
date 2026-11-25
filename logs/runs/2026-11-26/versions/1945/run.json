@@ -1,0 +1,49 @@
+{
+ "trade_date": "2026-11-26",
+ "as_of": "2026-11-25",
+ "submittable": true,
+ "rebalance_day": false,
+ "decisions": 2,
+ "orders": 2,
+ "no_trade": 18,
+ "findings": [
+  "WARN[C9] 預估現金比 25.70% 不在宣告區間 [23%, 25%]",
+  "WARN[C-CASH] 委託後現金估 25.69%，須介於 0%–25%"
+ ],
+ "calibration": {
+  "method": "ml_self_calibrated",
+  "mode": "weighted",
+  "weights": {
+   "LightGBM": 0.0,
+   "Ridge": 1.0,
+   "純高波動": 0.0
+  }
+ },
+ "active_share": {
+  "min": 0.4521,
+  "worst_etf": "00984A",
+  "swaps": [],
+  "error": null
+ },
+ "tech_share": 0.8875,
+ "ledger": "datapack",
+ "alerts": [
+  "主辦方異常提示（2026-11-25 single_stock_cap）：2368 權重 10.3177% 超過上限 10.0%，當日未加碼，僅提示不計次",
+  "合規預檢：委託後現金估 25.58%，不在 0–25%"
+ ],
+ "dplan_path": "/home/jetson/workspaces/esun-agent/logs/runs/2026-11-26/versions/1945/D-Plan_TEAM_11105_2026-11-26.json",
+ "snapshot_hash": "sha256:aca93a3b741d79c5cd1ae1258736162807c4b17602f6c697daa2d324832fbab4",
+ "code_version": "git:44b3724",
+ "run_started_at": "2026-11-25T19:45:25+08:00",
+ "run_completed_at": "2026-11-25T19:46:02+08:00",
+ "news": 163,
+ "news_until": null,
+ "event_adjust": {
+  "3081": "veto",
+  "3653": "veto"
+ },
+ "use_llm": true,
+ "benchmarks_day": "2026-11-25",
+ "version": "1945",
+ "rehearsal": false
+}
